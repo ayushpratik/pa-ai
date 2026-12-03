@@ -26,6 +26,7 @@ migration.
 - **Result counts (done)** — the user chooses how many results a search returns
   (20, 30, ... 100) instead of a fixed cap.
 - **Export (done)** — found results download as Excel or CSV from chips on the result table.
+- **Apollo (disabled for now)** — the `searchApollo` and `enrichContact` tool block and its import in `lib/tools/index.ts` are commented out; `lib/tools/apollo.ts` is kept but unused. The prompt therefore says Apollo is not connected and the assistant uses web research only. Uncomment the block and import to restore.
 - **Step 3 (done)** — accounts: email/password and Google sign-in, database-backed
   sessions, and a profile gate a new account must pass before it can use the assistant.
 

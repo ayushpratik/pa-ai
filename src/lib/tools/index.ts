@@ -23,7 +23,7 @@ import {
   setPlanStatusAsModel,
 } from "@/lib/plans";
 import { loadMessages } from "@/lib/conversations";
-import { apolloEnrich, apolloSearchPeople } from "@/lib/tools/apollo";
+// import { apolloEnrich, apolloSearchPeople } from "@/lib/tools/apollo";
 import { fetchPageText, webSearch } from "@/lib/tools/search";
 
 // Result counts for finding and listing records. The user picks how many they
@@ -217,10 +217,22 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
       inputSchema: z.object({
         query: z.string(),
         limit: resultCountSchema,
+        page: z
+          .number()
+          .int()
+          .min(1)
+          .max(10)
+          .optional()
+          .describe(
+            "Result page, starting at 1. Request page 2, 3, ... for more results when the earlier pages did not yield enough records.",
+          ),
       }),
-      async execute({ query, limit }) {
+      async execute({ query, limit, page }) {
         try {
-          return { results: await webSearch(query, resultCount(limit)) };
+          return {
+            results: await webSearch(query, resultCount(limit), page ?? 1),
+            page: page ?? 1,
+          };
         } catch (error) {
           return {
             error: error instanceof Error ? error.message : "Search failed.",
@@ -451,82 +463,83 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
     }),
   };
 
-  // Apollo tools are registered only when a key exists, so the model is never
-  // told about a capability that would fail on every call.
-  if (env.apolloApiKey) {
-    tools.searchApollo = tool({
-      description:
-        "Search Apollo's B2B database for people by job title, location, and company. Best for verified work emails and standard business roles. It cannot filter on investment thesis or cheque size; use searchWeb for those.",
-      inputSchema: z.object({
-        titles: z.array(z.string()).optional(),
-        locations: z
-          .array(z.string())
-          .optional()
-          .describe('Cities or countries, e.g. ["Bangalore, India"].'),
-        organizationNames: z.array(z.string()).optional(),
-        keywords: z.string().optional(),
-        limit: resultCountSchema,
-      }),
-      async execute(input) {
-        try {
-          const people = await apolloSearchPeople({
-            ...input,
-            limit: resultCount(input.limit),
-          });
-          return { entities: people, count: people.length };
-        } catch (error) {
-          return {
-            error:
-              error instanceof Error ? error.message : "Apollo search failed.",
-          };
-        }
-      },
-    });
-
-    tools.enrichContact = tool({
-      description:
-        "Reveal a verified email address for someone already saved. This spends an Apollo credit, so it requires an approved plan and should be used on a shortlist, not a whole result set.",
-      inputSchema: z.object({ entityIds: z.array(z.string()).min(1) }),
-      async execute({ entityIds }) {
-        const gate = await requireApproval(userId, conversationId);
-        if (gate.blocked) return gate;
-
-        const entities = await getEntities(userId, entityIds.slice(0, MAX_ACTION_BATCH));
-        const enriched = [];
-
-        for (const entity of entities) {
-          if (entity.email) {
-            enriched.push({ ...entity, note: "Already had an email." });
-            continue;
-          }
-          try {
-            const match = await apolloEnrich({
-              name: entity.name,
-              organization: entity.organization,
-              linkedinUrl: entity.linkedinUrl,
-            });
-            const updated = await updateEntityContact(userId, entity.id, {
-              email: match.email,
-              linkedinUrl: match.linkedinUrl,
-            });
-            enriched.push({
-              ...(updated ?? entity),
-              note: match.email
-                ? "Email found."
-                : "No email found; use LinkedIn for this one.",
-            });
-          } catch (error) {
-            enriched.push({
-              ...entity,
-              note: error instanceof Error ? error.message : "Enrichment failed.",
-            });
-          }
-        }
-
-        return { entities: enriched };
-      },
-    });
-  }
+// Apollo disabled for now; uncomment this block and the import above to restore.
+//   // Apollo tools are registered only when a key exists, so the model is never
+//   // told about a capability that would fail on every call.
+//   if (env.apolloApiKey) {
+//     tools.searchApollo = tool({
+//       description:
+//         "Search Apollo's B2B database for people by job title, location, and company. Best for verified work emails and standard business roles. It cannot filter on investment thesis or cheque size; use searchWeb for those.",
+//       inputSchema: z.object({
+//         titles: z.array(z.string()).optional(),
+//         locations: z
+//           .array(z.string())
+//           .optional()
+//           .describe('Cities or countries, e.g. ["Bangalore, India"].'),
+//         organizationNames: z.array(z.string()).optional(),
+//         keywords: z.string().optional(),
+//         limit: resultCountSchema,
+//       }),
+//       async execute(input) {
+//         try {
+//           const people = await apolloSearchPeople({
+//             ...input,
+//             limit: resultCount(input.limit),
+//           });
+//           return { entities: people, count: people.length };
+//         } catch (error) {
+//           return {
+//             error:
+//               error instanceof Error ? error.message : "Apollo search failed.",
+//           };
+//         }
+//       },
+//     });
+// 
+//     tools.enrichContact = tool({
+//       description:
+//         "Reveal a verified email address for someone already saved. This spends an Apollo credit, so it requires an approved plan and should be used on a shortlist, not a whole result set.",
+//       inputSchema: z.object({ entityIds: z.array(z.string()).min(1) }),
+//       async execute({ entityIds }) {
+//         const gate = await requireApproval(userId, conversationId);
+//         if (gate.blocked) return gate;
+// 
+//         const entities = await getEntities(userId, entityIds.slice(0, MAX_ACTION_BATCH));
+//         const enriched = [];
+// 
+//         for (const entity of entities) {
+//           if (entity.email) {
+//             enriched.push({ ...entity, note: "Already had an email." });
+//             continue;
+//           }
+//           try {
+//             const match = await apolloEnrich({
+//               name: entity.name,
+//               organization: entity.organization,
+//               linkedinUrl: entity.linkedinUrl,
+//             });
+//             const updated = await updateEntityContact(userId, entity.id, {
+//               email: match.email,
+//               linkedinUrl: match.linkedinUrl,
+//             });
+//             enriched.push({
+//               ...(updated ?? entity),
+//               note: match.email
+//                 ? "Email found."
+//                 : "No email found; use LinkedIn for this one.",
+//             });
+//           } catch (error) {
+//             enriched.push({
+//               ...entity,
+//               note: error instanceof Error ? error.message : "Enrichment failed.",
+//             });
+//           }
+//         }
+// 
+//         return { entities: enriched };
+//       },
+//     });
+//   }
 
   return tools;
 }

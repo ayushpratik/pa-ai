@@ -23,7 +23,8 @@ export const maxDuration = 300;
 // A single approved plan can legitimately need several tool calls in sequence
 // (search, fetch, extract, save). This bounds a runaway loop without cutting
 // normal work short.
-const MAX_STEPS = 16;
+// Large result counts (up to 100) need many search / extract / save rounds.
+const MAX_STEPS = 48;
 
 type ChatRequest = {
   id?: string;

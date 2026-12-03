@@ -14,6 +14,7 @@ export type SearchHit = {
 export async function webSearch(
   query: string,
   limit: number,
+  page = 1,
 ): Promise<SearchHit[]> {
   const key = env.searchApiKey;
   if (!key) {
@@ -22,16 +23,41 @@ export async function webSearch(
     );
   }
 
-  const response = await fetch("https://google.serper.dev/search", {
-    method: "POST",
-    headers: { "X-API-KEY": key, "Content-Type": "application/json" },
-    body: JSON.stringify({ q: query, num: Math.min(limit, 100) }),
-  });
+  const send = (q: string, withPage: boolean) =>
+    fetch("https://google.serper.dev/search", {
+      method: "POST",
+      headers: { "X-API-KEY": key, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        q,
+        num: Math.min(limit, 100),
+        ...(withPage && page > 1 ? { page } : {}),
+      }),
+    });
+
+  let response = await send(query, true);
+
+  // Serper's free plan rejects some query patterns (search operators such as
+  // site:, inurl:, quotes, OR). Retry once as plain keywords.
+  if (response.status === 400) {
+    const plain = query
+      .replace(/\b(site|inurl|intitle|intext|filetype|allinurl|allintitle):\S*/gi, " ")
+      .replace(/["()]/g, " ")
+      .replace(/\bOR\b/g, " ")
+      .replace(/(^|\s)-\S+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (plain && plain !== query) response = await send(plain, true);
+  }
 
   if (!response.ok) {
-    throw new Error(
-      `Search failed (${response.status}). Check SEARCH_API_KEY and the account's quota.`,
-    );
+    // Serper explains a rejection in the body; surface it, and log the query.
+    const detail = (await response.text().catch(() => "")).slice(0, 300);
+    console.error("[serper]", response.status, { query, num: limit }, detail);
+    const hint =
+      response.status === 401 || response.status === 403 || response.status === 429
+        ? "Check SEARCH_API_KEY and the account's quota."
+        : "The query was rejected; try rephrasing it.";
+    throw new Error(`Search failed (${response.status}). ${hint} ${detail}`.trim());
   }
 
   const data = (await response.json()) as {

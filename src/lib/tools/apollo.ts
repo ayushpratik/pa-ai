@@ -1,3 +1,5 @@
+// Apollo is disabled for now: nothing imports this module (see lib/tools/index.ts).
+
 import "server-only";
 import { env } from "@/lib/env";
 import type { EntityInput } from "@/lib/entities";

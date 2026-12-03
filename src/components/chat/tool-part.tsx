@@ -133,6 +133,15 @@ export function ToolPart({
     part.state === "input-streaming" || part.state === "input-available";
   const failed = part.state === "output-error";
 
+  // A rejected web search is noise to the user (the model retries on its own),
+  // so it is not shown. Only searchWeb is hidden; other failures still show.
+  if (name === "searchWeb") {
+    const out = part.output as { error?: unknown } | undefined;
+    if (failed || (out && typeof out === "object" && typeof out.error === "string")) {
+      return null;
+    }
+  }
+
   if (failed) {
     return (
       <CompactRow
