@@ -25,6 +25,7 @@ import {
 import { loadMessages } from "@/lib/conversations";
 // import { apolloEnrich, apolloSearchPeople } from "@/lib/tools/apollo";
 import { fetchPageText, webSearch } from "@/lib/tools/search";
+import { findLeads } from "@/lib/tools/find-leads";
 
 // Result counts for finding and listing records. The user picks how many they
 // want (the prompt suggests 20, 30, ... 100 but any 1-100 is valid); MAX_RESULTS is the hard ceiling.
@@ -53,6 +54,7 @@ const resultCountSchema = z
 const RECORD_FINDING_TOOLS = new Set([
   "searchWeb",
   "searchApollo",
+  "findLeads",
   "extractEntities",
   "saveEntities",
 ]);
@@ -253,6 +255,41 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
             url,
             error:
               error instanceof Error ? error.message : "Could not fetch page.",
+          };
+        }
+      },
+    }),
+
+    findLeads: tool({
+      description:
+        "Find many people or organisations in one call: runs several web searches (and further result pages), reads the pages, extracts matching records and saves them, repeating until the requested count is reached or the sources run out. Use this for any request for more than a handful of records instead of looping searchWeb, fetchPage and extractEntities yourself. Shows the result table.",
+      inputSchema: z.object({
+        lookingFor: z
+          .string()
+          .describe(
+            "What a matching record is, with every criterion, e.g. 'male professionals working in the UAE who graduated 2012-2018 from an IIT or IIM'.",
+          ),
+        queries: z
+          .array(z.string())
+          .min(1)
+          .max(6)
+          .describe(
+            "Different plain-keyword web queries that would surface such people (no search operators). Vary the angle: alumni lists, company pages, directories, news.",
+          ),
+        limit: resultCountSchema,
+      }),
+      async execute({ lookingFor, queries, limit }) {
+        try {
+          return await findLeads({
+            userId,
+            lookingFor,
+            queries,
+            limit: resultCount(limit),
+            entitySchema,
+          });
+        } catch (error) {
+          return {
+            error: error instanceof Error ? error.message : "Search failed.",
           };
         }
       },

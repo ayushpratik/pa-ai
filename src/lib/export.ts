@@ -10,7 +10,11 @@ export type ExportFormat = "csv" | "xlsx";
 
 // Tool results that carry entity rows. enrichContact is included because it
 // returns the same rows with a newly revealed email, which must win.
-const ENTITY_TOOLS = new Set(["tool-saveEntities", "tool-enrichContact"]);
+const ENTITY_TOOLS = new Set([
+  "tool-saveEntities",
+  "tool-findLeads",
+  "tool-enrichContact",
+]);
 
 /**
  * Every record found in the conversation, deduplicated by id. Later results are

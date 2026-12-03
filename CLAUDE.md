@@ -27,6 +27,7 @@ migration.
   (20, 30, ... 100) instead of a fixed cap.
 - **Export (done)** — found results download as Excel or CSV from chips on the result table.
 - **Apollo (disabled for now)** — the `searchApollo` and `enrichContact` tool block and its import in `lib/tools/index.ts` are commented out; `lib/tools/apollo.ts` is kept but unused. The prompt therefore says Apollo is not connected and the assistant uses web research only. Uncomment the block and import to restore.
+- **findLeads (done)** — `lib/tools/find-leads.ts`: one server-side tool that loops search (pages 1-3 of several queries), page fetch, extraction and save until the requested count is reached or a 200s budget ends. Added because the model, left to loop `searchWeb`/`fetchPage`/`extractEntities` itself, stopped after one record. Chat `MAX_STEPS` is 48; `searchWeb` takes a `page`, retries plain keywords on Serper's free-plan 400, and failed searches are hidden in the UI.
 - **Step 3 (done)** — accounts: email/password and Google sign-in, database-backed
   sessions, and a profile gate a new account must pass before it can use the assistant.
 

@@ -41,6 +41,7 @@ const TOOL_LABELS: Record<string, { label: string; icon: typeof Globe }> = {
   proposePlan: { label: "Drafting a plan", icon: Sparkles },
   updatePlanStatus: { label: "Updating the plan", icon: Check },
   saveEntities: { label: "Saving results", icon: Database },
+  findLeads: { label: "Finding leads", icon: Globe },
   draftOutreach: { label: "Writing drafts", icon: FileText },
 };
 
@@ -66,6 +67,7 @@ function summarize(name: string, output: unknown): string | null {
       return Array.isArray(data.entities)
         ? `${data.entities.length} found`
         : null;
+    case "findLeads":
     case "searchApollo":
     case "listEntities":
       return typeof data.count === "number" ? `${data.count} found` : null;
@@ -188,7 +190,7 @@ export function ToolPart({
     );
   }
 
-  if (name === "saveEntities" && output && Array.isArray(output.entities)) {
+  if ((name === "saveEntities" || name === "findLeads") && output && Array.isArray(output.entities)) {
     return <ProspectTable entities={output.entities as EntitySummary[]} />;
   }
 
