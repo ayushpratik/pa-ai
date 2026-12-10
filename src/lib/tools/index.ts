@@ -24,6 +24,13 @@ import {
 } from "@/lib/plans";
 import { loadMessages } from "@/lib/conversations";
 // import { apolloEnrich, apolloSearchPeople } from "@/lib/tools/apollo";
+import {
+  RocketReachError,
+  rocketReachCredits,
+  rocketReachEnrich,
+  rocketReachSearchCompanies,
+  rocketReachSearchPeople,
+} from "@/lib/tools/rocketreach";
 import { fetchPageText, webSearch } from "@/lib/tools/search";
 import { findLeads } from "@/lib/tools/find-leads";
 
@@ -33,7 +40,7 @@ const DEFAULT_RESULTS = 20;
 const MAX_RESULTS = 100;
 
 // Batch cap for actions that spend credits or contact a person. Kept lower than
-// MAX_RESULTS so one approved call cannot burn 100 Apollo credits or send 100
+// MAX_RESULTS so one approved call cannot burn 100 lookup credits or send 100
 // emails, and stays inside the route's maxDuration.
 const MAX_ACTION_BATCH = 25;
 
@@ -54,6 +61,7 @@ const resultCountSchema = z
 const RECORD_FINDING_TOOLS = new Set([
   "searchWeb",
   "searchApollo",
+  "searchRocketReach",
   "findLeads",
   "extractEntities",
   "saveEntities",
@@ -334,7 +342,7 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
 
     saveEntities: tool({
       description:
-        "Persist people or organisations and show them to the user as a table. Deduplicates against everything found before, and flags anyone already contacted. Call this after extractEntities or searchApollo.",
+        "Persist people or organisations and show them to the user as a table. Deduplicates against everything found before, and flags anyone already contacted. Call this after extractEntities.",
       inputSchema: z.object({
         entities: z.array(entitySchema.extend({ sourceUrl: z.string().nullable().optional() })),
       }),
@@ -577,6 +585,164 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
 //       },
 //     });
 //   }
+
+  // RocketReach tools are registered only when a key exists, so the model is
+  // never told about a capability that would fail on every call.
+  if (env.rocketReachApiKey) {
+    tools.searchRocketReach = tool({
+      description:
+        "Search RocketReach's contact database for people (by job title, employer, location, keywords) or companies (by name, industry, location, keywords). Call this FIRST for any request to find people or organisations, then call findLeads for whatever count is still missing. Results are saved and shown as the result table. They carry NO email or phone: contact details come only from enrichContact after the user approves a plan. The search allowance is small, so make one well-aimed call rather than several.",
+      inputSchema: z.object({
+        kind: z
+          .enum(["people", "organisations"])
+          .describe("people for individuals, organisations for companies."),
+        titles: z
+          .array(z.string())
+          .optional()
+          .describe("Job titles, e.g. [\"Founder\", \"CEO\"]. People only."),
+        employers: z
+          .array(z.string())
+          .optional()
+          .describe("Current employer names. People only."),
+        names: z
+          .array(z.string())
+          .optional()
+          .describe("Company names. Organisations only."),
+        industries: z
+          .array(z.string())
+          .optional()
+          .describe("Industries, e.g. [\"Retail\"]. Organisations only."),
+        locations: z
+          .array(z.string())
+          .optional()
+          .describe('Cities, regions or countries, e.g. ["Bangalore, India"].'),
+        keywords: z.array(z.string()).optional(),
+        limit: resultCountSchema,
+      }),
+      async execute(input) {
+        const limit = resultCount(input.limit);
+        const people = input.kind === "people";
+        try {
+          const credits = await rocketReachCredits();
+          const searchesLeft = people
+            ? credits.personSearches
+            : credits.companySearches;
+          if (searchesLeft < 1) {
+            return {
+              error:
+                "The RocketReach search allowance for this month is used up. Use findLeads instead.",
+              fallback: "findLeads",
+            };
+          }
+
+          const found = people
+            ? await rocketReachSearchPeople({
+                titles: input.titles,
+                employers: input.employers,
+                locations: input.locations,
+                keywords: input.keywords,
+                limit,
+              })
+            : await rocketReachSearchCompanies({
+                names: input.names,
+                industries: input.industries,
+                locations: input.locations,
+                keywords: input.keywords,
+                limit,
+              });
+
+          const saved = await saveEntities(userId, found);
+          return {
+            entities: saved,
+            count: saved.length,
+            stillNeeded: Math.max(0, limit - saved.length),
+            searchesRemaining: Number.isFinite(searchesLeft)
+              ? searchesLeft - 1
+              : null,
+          };
+        } catch (error) {
+          return {
+            error:
+              error instanceof Error ? error.message : "RocketReach search failed.",
+            fallback: "findLeads",
+          };
+        }
+      },
+    });
+
+    tools.enrichContact = tool({
+      description:
+        "Reveal the email address (and phone, when the plan includes it) for people already saved. This spends RocketReach lookup credits, so it requires an approved plan and should be used on a shortlist, not a whole result set. Works best on people found with searchRocketReach.",
+      inputSchema: z.object({ entityIds: z.array(z.string()).min(1) }),
+      async execute({ entityIds }) {
+        const gate = await requireApproval(userId, conversationId);
+        if (gate.blocked) return gate;
+
+        const entities = await getEntities(userId, entityIds.slice(0, MAX_ACTION_BATCH));
+
+        let budget: number;
+        try {
+          budget = Math.min(MAX_ACTION_BATCH, (await rocketReachCredits()).lookups);
+        } catch (error) {
+          return {
+            error:
+              error instanceof Error ? error.message : "Could not check RocketReach credits.",
+          };
+        }
+
+        const enriched = [];
+        let spent = 0;
+
+        for (const entity of entities) {
+          if (entity.email) {
+            enriched.push({ ...entity, note: "Already had an email." });
+            continue;
+          }
+          if (budget <= 0) {
+            enriched.push({
+              ...entity,
+              note: "No RocketReach lookup credits left for this one.",
+            });
+            continue;
+          }
+          budget--;
+          spent++;
+          try {
+            const id = entity.attributes?.rocketreachId;
+            const match = await rocketReachEnrich({
+              rocketreachId: typeof id === "string" ? id : null,
+              name: entity.name,
+              organization: entity.organization,
+              linkedinUrl: entity.linkedinUrl,
+            });
+            const updated = await updateEntityContact(userId, entity.id, {
+              email: match.email,
+              linkedinUrl: match.linkedinUrl,
+              attributes: match.phone ? { phone: match.phone } : undefined,
+            });
+            enriched.push({
+              ...(updated ?? entity),
+              note: match.pending
+                ? "RocketReach is still processing this one; run enrichContact on it again in a minute."
+                : match.email
+                  ? "Email found."
+                  : "No email found; use LinkedIn for this one.",
+            });
+          } catch (error) {
+            enriched.push({
+              ...entity,
+              note:
+                error instanceof RocketReachError || error instanceof Error
+                  ? error.message
+                  : "Enrichment failed.",
+            });
+          }
+        }
+
+        return { entities: enriched, lookupsAttempted: spent };
+      },
+    });
+  }
 
   return tools;
 }

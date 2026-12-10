@@ -27,6 +27,7 @@ migration.
   (20, 30, ... 100) instead of a fixed cap.
 - **Export (done)** — found results download as Excel or CSV from chips on the result table.
 - **Apollo (disabled for now)** — the `searchApollo` and `enrichContact` tool block and its import in `lib/tools/index.ts` are commented out; `lib/tools/apollo.ts` is kept but unused. The prompt therefore says Apollo is not connected and the assistant uses web research only. Uncomment the block and import to restore.
+- **RocketReach (done)** — `lib/tools/rocketreach.ts`, registered in `lib/tools/index.ts` only when the key exists. Two tools: `searchRocketReach` (people via `POST /person/search`, organisations via `POST /searchCompany`; free apart from a monthly allowance) and `enrichContact` (email reveal via `GET /person/lookup`, polling `/person/checkStatus`; spends lookup credits, behind `requireApproval()`). See "RocketReach" below.
 - **findLeads (done)** — `lib/tools/find-leads.ts`: one server-side tool that loops search (pages 1-3 of several queries), page fetch, extraction and save until the requested count is reached or a 200s budget ends. Added because the model, left to loop `searchWeb`/`fetchPage`/`extractEntities` itself, stopped after one record. Chat `MAX_STEPS` is 48; `searchWeb` takes a `page`, retries plain keywords on Serper's free-plan 400, and failed searches are hidden in the UI.
 - **Step 3 (done)** — accounts: email/password and Google sign-in, database-backed
   sessions, and a profile gate a new account must pass before it can use the assistant.
@@ -89,6 +90,7 @@ Everything beyond the Gemini key and the database is optional and degrades clean
 | Variable | Effect when missing |
 | --- | --- |
 | `SEARCH_API_KEY` (Serper.dev) | `searchWeb` returns a setup message; the assistant tells the user it cannot research |
+| `ROKET_REACH_API_KEY` | The `searchRocketReach` and `enrichContact` tools are not registered at all, and the prompt says no contact database is connected |
 | `APOLLO_API_KEY` | The `searchApollo` and `enrichContact` tools are not registered at all, and the prompt says so |
 | `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS` | SMTP is treated as unconfigured (all three are required); `auto` falls through to Gmail |
 | `GOOGLE_OAUTH_CLIENT_ID` / `_SECRET` | The Connect Google button and the "Continue with Google" sign-in button are both hidden; the Gmail transport is unavailable, and email/password sign-in still works |
@@ -158,7 +160,8 @@ src/
   lib/gmail.ts                     Google OAuth tokens and the Gmail transport
   lib/tools/index.ts               the tool registry given to the model
   lib/tools/search.ts              Serper search + page text extraction
-  lib/tools/apollo.ts              Apollo people search and email reveal
+  lib/tools/apollo.ts              Apollo people search and email reveal (disabled)
+  lib/tools/rocketreach.ts         RocketReach people/company search and email reveal
   lib/types.ts                     types shared across the server/client boundary
   lib/export.ts                    client-side CSV / Excel export of found records
 scripts/check-model.mjs
@@ -366,6 +369,48 @@ use the `phone` key in international format. Phone keys are hidden from the attr
 columns so the number is not shown twice. WhatsApp needs the country code: a number
 without one will open the wrong chat. Phones are only present when the source page or
 Apollo supplied one; the model is told never to invent them.
+
+### RocketReach
+
+A second lead source beside the web, built to mirror the disabled Apollo integration
+(same `EntityInput` converter shape, same approval gate on the costly step).
+
+- **Order is a prompt rule, not code.** For any people or organisation request the model calls
+  `searchRocketReach` first, then `findLeads` with `limit = requested - found`. `searchRocketReach`
+  returns `stillNeeded` for that. It is a standalone tool rather than part of `findLeads`, so the
+  model could skip it; the prompt line in `capabilityBlock` is the only enforcement. It is in
+  `RECORD_FINDING_TOOLS`, so a plan using it needs a user-stated result count.
+- **Search shows no contact details.** Search results carry only a teaser (for example just
+  `gmail.com`), so `email` is always null from search. Emails (and a phone, if the plan returns one)
+  appear only after the user approves a plan and `enrichContact` runs. A phone is stored in
+  `attributes.phone` only when it is in international `+` form, so the WhatsApp icon never opens a
+  wrong chat.
+- **Entities**: people are `type: "person"` with `attributes {title, location, website,
+  rocketreachId}`; companies are `type: "organisation"` with `{industry, location, website, ticker,
+  rocketreachCompanyId}`; `source: "rocketreach"`. Dedupe is the existing email / LinkedIn / name +
+  organisation path, so a web result and a RocketReach result for the same person merge when a
+  LinkedIn URL or a matching name and organisation is present. Companies have no LinkedIn URL.
+- **`enrichContact` is the same tool name Apollo used**, so the card and the export (which lists
+  `tool-enrichContact` and `tool-searchRocketReach` in `lib/export.ts`) work unchanged.
+- **Limits are read live, not hardcoded.** `rocketReachCredits()` calls the free `GET /account` and
+  uses the *monthly* person-search and company-search rate limits plus `standard_lookup` credits.
+  Search stops with `fallback: "findLeads"` at zero; the reveal batch is capped to
+  `min(MAX_ACTION_BATCH, lookups left)` and each result says if a person was skipped for lack of
+  credits. The key seen at integration time was a free tier: 50 person searches and 50 company
+  searches a month, 3 email lookups, 0 phone lookups. A lookup that is still processing after about
+  24s is reported as pending rather than blocking the request.
+- **Verified against the live API, not the docs**, which disagreed with each other: person search is
+  `POST /api/v2/person/search` with `{query:{current_title, current_employer, location, keyword},
+  start, page_size}` (start is 1-based; success is HTTP 201); company search is
+  `POST /api/v2/searchCompany` with `{query:{name, industry, location, keyword}, ...}` and returns
+  `{companies:[{id, name, email_domain, industry_str, city, region, country_code}]}`.
+  `/company/search` is a 404. The lookup and `checkStatus` request/response shapes were written from
+  the docs and **not yet exercised live** (the free plan has only 3 lookups); check the first real
+  reveal.
+- **The env var is spelled `ROKET_REACH_API_KEY`** in the existing `.env*` files; `env.rocketReachApiKey`
+  also accepts `ROCKETREACH_API_KEY`.
+- **Known gaps**: the "N lookups left" figure is in the tool result but the UI shows only a one-line
+  summary; the model is not given a way to check credits without spending a search.
 
 ### Authentication and the profile gate (step 3)
 

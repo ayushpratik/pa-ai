@@ -13,6 +13,7 @@ export type ExportFormat = "csv" | "xlsx";
 const ENTITY_TOOLS = new Set([
   "tool-saveEntities",
   "tool-findLeads",
+  "tool-searchRocketReach",
   "tool-enrichContact",
 ]);
 

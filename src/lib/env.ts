@@ -63,6 +63,14 @@ export const env = {
   get searchApiKey(): string | undefined {
     return optional("SEARCH_API_KEY");
   },
+  /**
+   * RocketReach. Absent means its tools are not registered at all. The variable
+   * is spelled ROKET_REACH_API_KEY in the existing env files; the correctly
+   * spelled name is accepted too.
+   */
+  get rocketReachApiKey(): string | undefined {
+    return optional("ROKET_REACH_API_KEY") ?? optional("ROCKETREACH_API_KEY");
+  },
   /** Absent means the Apollo tools are not registered at all. */
   get apolloApiKey(): string | undefined {
     return optional("APOLLO_API_KEY");

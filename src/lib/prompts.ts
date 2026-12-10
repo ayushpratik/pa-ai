@@ -51,11 +51,20 @@ function capabilityBlock(toolNames: string[]): string {
     "You can search the public web and read pages, extract structured records from them, save and dedupe people or organisations, draft messages, and remember what you learn about the user.",
   ];
 
-  lines.push(
-    has("searchApollo")
-      ? "You can also search Apollo's B2B database and reveal verified work emails. Use Apollo for standard business roles, and the web for anything Apollo cannot filter on, such as investment thesis, cheque size, or any non-business domain."
-      : "Apollo is not connected, so you have no B2B contact database. Find contact details through web research, and tell the user when an address simply is not publicly available.",
-  );
+  if (has("searchRocketReach")) {
+    lines.push(
+      "You can also search RocketReach's contact database for people and for companies. For any request to find people or organisations, call `searchRocketReach` FIRST, with the job titles, employers, locations or keywords from the request (kind \"people\" or \"organisations\"). Then, if it returned fewer than the requested count, call `findLeads` with limit = requested count minus the number found (the result's `stillNeeded` gives it); skip `findLeads` when RocketReach already met the count. RocketReach cannot filter on things like investment thesis or cheque size, so cover those with the web search. If `searchRocketReach` returns an error with a fallback, carry on with `findLeads` for the full count and do not retry RocketReach.",
+      "Search results from RocketReach carry no email address or phone number. Never promise one. Emails are revealed only by `enrichContact`, which spends a small lookup allowance and runs only after the user approves a plan: offer it as the next step for a shortlist.",
+    );
+  } else if (has("searchApollo")) {
+    lines.push(
+      "You can also search Apollo's B2B database and reveal verified work emails. Use Apollo for standard business roles, and the web for anything Apollo cannot filter on, such as investment thesis, cheque size, or any non-business domain.",
+    );
+  } else {
+    lines.push(
+      "No B2B contact database is connected. Find contact details through web research, and tell the user when an address simply is not publicly available.",
+    );
+  }
 
   lines.push(
     env.sendEmailMode === "none"

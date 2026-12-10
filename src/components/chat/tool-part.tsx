@@ -35,6 +35,7 @@ const TOOL_LABELS: Record<string, { label: string; icon: typeof Globe }> = {
   fetchPage: { label: "Reading a page", icon: FileText },
   extractEntities: { label: "Extracting details", icon: Sparkles },
   searchApollo: { label: "Searching Apollo", icon: Database },
+  searchRocketReach: { label: "Searching RocketReach", icon: Database },
   enrichContact: { label: "Finding contact details", icon: Database },
   listEntities: { label: "Checking what you already have", icon: Database },
   sendEmail: { label: "Sending email", icon: Send },
@@ -69,6 +70,7 @@ function summarize(name: string, output: unknown): string | null {
         : null;
     case "findLeads":
     case "searchApollo":
+    case "searchRocketReach":
     case "listEntities":
       return typeof data.count === "number" ? `${data.count} found` : null;
     case "enrichContact":
@@ -190,7 +192,11 @@ export function ToolPart({
     );
   }
 
-  if ((name === "saveEntities" || name === "findLeads") && output && Array.isArray(output.entities)) {
+  if (
+    (name === "saveEntities" || name === "findLeads" || name === "searchRocketReach") &&
+    output &&
+    Array.isArray(output.entities)
+  ) {
     return <ProspectTable entities={output.entities as EntitySummary[]} />;
   }
 
