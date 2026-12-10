@@ -1,6 +1,7 @@
 import "server-only";
 import { env } from "@/lib/env";
 import type { EntityInput } from "@/lib/entities";
+import type { ContactView } from "@/lib/types";
 
 const BASE_URL = "https://api.rocketreach.co/api/v2";
 
@@ -140,7 +141,12 @@ export async function rocketReachCredits(): Promise<RocketReachCredits> {
   return {
     personSearches: monthly("person_search"),
     companySearches: monthly("company_search"),
-    lookups: Math.min(credit("standard_lookup"), monthly("person_lookup")),
+    // A lookup draws on person-export credits first, then standard lookups, so
+    // either pool can pay for one. The monthly lookup rate limit applies on top.
+    lookups: Math.min(
+      Math.max(credit("standard_lookup"), credit("person_export")),
+      monthly("person_lookup"),
+    ),
   };
 }
 
@@ -291,7 +297,42 @@ export type RocketReachEnrichment = {
   linkedinUrl: string | null;
   /** True when RocketReach had not finished within the wait budget. */
   pending: boolean;
+  /** True only when RocketReach finished the lookup (status "complete"). */
+  complete: boolean;
+  /** The final lookup response as returned, stored so it can be re-read later. */
+  raw: Record<string, unknown>;
 };
+
+/** Normalises a stored lookup response for display. Tolerant of missing fields. */
+export function toContactView(raw: Record<string, unknown>): ContactView {
+  const profile = raw as RocketReachProfile & { current_employer?: string | null };
+  const emails = (profile.emails ?? [])
+    .filter((e): e is { email: string; smtp_valid?: string; type?: string } => !!e.email)
+    .map((e) => ({
+      email: e.email,
+      type: e.type ?? null,
+      validity: e.smtp_valid ?? null,
+    }));
+  // The recommended address may be missing from the list; never lose it.
+  const primary = pickEmail(profile);
+  if (primary && !emails.some((e) => e.email === primary)) {
+    emails.unshift({ email: primary, type: null, validity: null });
+  }
+  const phones = (profile.phones ?? [])
+    .filter((p): p is { number: string; type?: string } => !!p.number)
+    .map((p) => ({ number: p.number, type: p.type ?? null }));
+
+  return {
+    emails,
+    phones,
+    title: profile.current_title ?? null,
+    employer: profile.current_employer ?? null,
+    location:
+      profile.location ??
+      ([profile.city, profile.country].filter(Boolean).join(", ") || null),
+    linkedinUrl: profile.linkedin_url ?? null,
+  };
+}
 
 /**
  * Spends a lookup credit to reveal contact details. Callers must have already
@@ -346,5 +387,7 @@ export async function rocketReachEnrich(params: {
     phone: pending ? null : pickPhone(profile),
     linkedinUrl: profile.linkedin_url ?? null,
     pending,
+    complete: profile.status === "complete",
+    raw: profile as unknown as Record<string, unknown>,
   };
 }

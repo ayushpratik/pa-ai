@@ -1,10 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   Link2,
@@ -12,11 +14,14 @@ import {
   Mail,
   MessageCircle,
 } from "lucide-react";
-import { useConversationEntities } from "@/components/chat/conversation-entities";
+import {
+  useConversationEntities,
+  useEntityPatcher,
+} from "@/components/chat/conversation-entities";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { downloadEntities, type ExportFormat } from "@/lib/export";
-import type { EntitySummary } from "@/lib/types";
+import type { ContactView, EntitySummary } from "@/lib/types";
 
 const PHONE_KEYS = ["phone", "mobile", "whatsapp", "phoneNumber", "phone_number", "contactNumber"];
 
@@ -146,12 +151,170 @@ function ExportChips({ fallback }: { fallback: EntitySummary[] }) {
   );
 }
 
+/** Per-row state of the View button. Lives only as long as the table is mounted. */
+type RowContact = {
+  status: "loading" | "ok" | "pending" | "error";
+  open: boolean;
+  contact?: ContactView;
+  cached?: boolean;
+  email?: string | null;
+  phone?: string | null;
+  message?: string;
+};
+
+/** A lookup needs a person we can identify. Organisations have no person lookup. */
+function canView(entity: EntitySummary): boolean {
+  if (entity.type === "organisation") return false;
+  return (
+    typeof entity.attributes?.rocketreachId === "string" ||
+    !!entity.linkedinUrl ||
+    (!!entity.name && !!entity.organization)
+  );
+}
+
+function ContactPanel({ row }: { row: RowContact }) {
+  const contact = row.contact;
+  if (!contact) return null;
+  const nothing = contact.emails.length === 0 && contact.phones.length === 0;
+
+  return (
+    <div className="bg-muted/40 grid gap-3 rounded-lg border px-4 py-3 text-xs sm:grid-cols-3">
+      <div>
+        <p className="text-muted-foreground mb-1 font-medium">Emails</p>
+        {contact.emails.length === 0 ? (
+          <p className="text-muted-foreground">None found</p>
+        ) : (
+          <ul className="space-y-1">
+            {contact.emails.map((e) => (
+              <li key={e.email} className="flex flex-wrap items-center gap-1.5">
+                <a
+                  href={`mailto:${e.email}`}
+                  className="underline-offset-2 hover:underline"
+                >
+                  {e.email}
+                </a>
+                {e.type && <Badge variant="secondary">{e.type}</Badge>}
+                {e.validity && (
+                  <span className="text-muted-foreground">{e.validity}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div>
+        <p className="text-muted-foreground mb-1 font-medium">Phones</p>
+        {contact.phones.length === 0 ? (
+          <p className="text-muted-foreground">None found</p>
+        ) : (
+          <ul className="space-y-1">
+            {contact.phones.map((p) => (
+              <li key={p.number} className="flex flex-wrap items-center gap-1.5">
+                {p.number.trim().startsWith("+") ? (
+                  <a
+                    href={whatsappUrl(p.number)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
+                    title={`WhatsApp ${p.number}`}
+                  >
+                    <MessageCircle className="size-3.5 text-green-600" />
+                    {p.number}
+                  </a>
+                ) : (
+                  <span>{p.number}</span>
+                )}
+                {p.type && <Badge variant="secondary">{p.type}</Badge>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div>
+        <p className="text-muted-foreground mb-1 font-medium">Profile</p>
+        <ul className="space-y-0.5">
+          {contact.title && <li>{contact.title}</li>}
+          {contact.employer && <li>{contact.employer}</li>}
+          {contact.location && <li>{contact.location}</li>}
+        </ul>
+      </div>
+      <p className="text-muted-foreground sm:col-span-3">
+        {nothing
+          ? "RocketReach has no contact details for this person. "
+          : ""}
+        {row.cached
+          ? "Saved earlier, no credit used."
+          : "Looked up just now and saved."}
+      </p>
+    </div>
+  );
+}
+
 // Rows shown per page in the chat preview. Export ignores this and always
 // downloads everything.
 const PAGE_SIZE = 10;
 
 export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
   const [page, setPage] = useState(0);
+  const [contacts, setContacts] = useState<Record<string, RowContact>>({});
+  const patchEntity = useEntityPatcher();
+
+  function setRow(id: string, next: RowContact) {
+    setContacts((current) => ({ ...current, [id]: next }));
+  }
+
+  /**
+   * First click looks the person up on RocketReach and saves the result; the
+   * server answers every later click from the database. Locally, a row whose
+   * details are already loaded just toggles open.
+   */
+  async function viewContact(entity: EntitySummary) {
+    const existing = contacts[entity.id];
+    if (existing?.status === "loading") return;
+    if (existing?.contact) {
+      setRow(entity.id, { ...existing, open: !existing.open });
+      return;
+    }
+
+    setRow(entity.id, { status: "loading", open: false });
+    try {
+      const res = await fetch(`/api/entities/${entity.id}/contact`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 202) {
+        setRow(entity.id, {
+          status: "pending",
+          open: false,
+          message: data.error ?? "Still processing. Try again shortly.",
+        });
+        return;
+      }
+      if (!res.ok || data.status !== "ok") {
+        setRow(entity.id, {
+          status: "error",
+          open: false,
+          message: data.error ?? "Could not load contact details.",
+        });
+        return;
+      }
+      setRow(entity.id, {
+        status: "ok",
+        open: true,
+        contact: data.contact,
+        cached: data.cached,
+        email: data.email,
+        phone: data.phone,
+      });
+      patchEntity?.(entity.id, { email: data.email, phone: data.phone });
+    } catch {
+      setRow(entity.id, {
+        status: "error",
+        open: false,
+        message: "Could not reach the server.",
+      });
+    }
+  }
 
   if (entities.length === 0) {
     return (
@@ -178,7 +341,7 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[36rem] border-collapse">
+        <table className="w-full min-w-[40rem] border-collapse">
           <thead>
             <tr className="text-muted-foreground text-left text-xs">
               <th className="px-4 py-2 font-medium">Name</th>
@@ -188,15 +351,19 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
                   {humanize(column)}
                 </th>
               ))}
-              <th className="px-4 py-2 font-medium">Contact</th>
+              <th className="px-4 py-2 font-medium">LinkedIn</th>
+              <th className="px-4 py-2 font-medium">Contact Info</th>
             </tr>
           </thead>
           <tbody>
             {visible.map((entity) => {
-              const phone = findPhone(entity);
-              const email = findEmail(entity);
+              const row = contacts[entity.id];
+              const phone = row?.phone ?? findPhone(entity);
+              const email = row?.email ?? findEmail(entity);
+              const viewable = canView(entity);
               return (
-              <tr key={entity.id} className="border-t align-top">
+              <Fragment key={entity.id}>
+              <tr className="border-t align-top">
                 <td className="px-4 py-2.5">
                   <span className="font-medium">{entity.name}</span>
                   {entity.contacted && (
@@ -228,6 +395,21 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
                   </td>
                 ))}
                 <td className="px-4 py-2.5">
+                  {entity.linkedinUrl ? (
+                    <a
+                      href={entity.linkedinUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-xs underline-offset-2 hover:underline"
+                    >
+                      <Link2 className="size-3.5" />
+                      profile
+                    </a>
+                  ) : (
+                    <span className="text-muted-foreground text-xs">—</span>
+                  )}
+                </td>
+                <td className="px-4 py-2.5">
                   <div className="flex flex-col items-start gap-1.5">
                     {email ? (
                       <a
@@ -251,23 +433,48 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
                         <span>{phone}</span>
                       </a>
                     ) : null}
-                    {entity.linkedinUrl ? (
-                      <a
-                        href={entity.linkedinUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs underline-offset-2 hover:underline"
+                    <button
+                      type="button"
+                      onClick={() => viewContact(entity)}
+                      disabled={!viewable || row?.status === "loading"}
+                      title={
+                        viewable
+                          ? "Show contact details (first view uses 1 RocketReach lookup credit)"
+                          : "Contact lookup needs a person we can identify"
+                      }
+                      className="hover:bg-muted inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors disabled:opacity-50"
+                    >
+                      {row?.status === "loading" ? (
+                        <Loader2 className="size-3 animate-spin" />
+                      ) : row?.open ? (
+                        <EyeOff className="size-3" />
+                      ) : (
+                        <Eye className="size-3" />
+                      )}
+                      {row?.open ? "Hide" : "View"}
+                    </button>
+                    {(row?.status === "error" || row?.status === "pending") && (
+                      <span
+                        className={`max-w-[14rem] text-xs ${
+                          row.status === "error"
+                            ? "text-destructive"
+                            : "text-muted-foreground"
+                        }`}
                       >
-                        <Link2 className="size-3.5" />
-                        profile
-                      </a>
-                    ) : null}
-                    {!email && !phone && !entity.linkedinUrl && (
-                      <span className="text-muted-foreground text-xs">none</span>
+                        {row.message}
+                      </span>
                     )}
                   </div>
                 </td>
               </tr>
+              {row?.open && row.contact && (
+                <tr>
+                  <td colSpan={4 + columns.length} className="px-4 pb-3">
+                    <ContactPanel row={row} />
+                  </td>
+                </tr>
+              )}
+              </Fragment>
               );
             })}
           </tbody>

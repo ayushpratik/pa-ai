@@ -137,6 +137,7 @@ src/
     api/memories/[id]/route.ts     DELETE a fact
     api/plans/[id]/route.ts        GET, PATCH (approve / cancel) - the user's gate
     api/outreach/[id]/route.ts     PATCH an edited draft
+    api/entities/[id]/contact/     POST the View button: lookup once, then served from the database
     api/auth/signup|signin|signout the password routes
     api/auth/google/route.ts       Google sign-in consent start (profile + email)
     api/auth/google/callback/      Google sign-in callback, creates the session
@@ -166,6 +167,7 @@ src/
   lib/tools/search.ts              Serper search + page text extraction
   lib/tools/apollo.ts              Apollo people search and email reveal (disabled)
   lib/tools/rocketreach.ts         RocketReach people/company search and email reveal
+  lib/contact-info.ts              revealContact: cached lookup shared by View and enrichContact
   lib/types.ts                     types shared across the server/client boundary
   lib/export.ts                    client-side CSV / Excel export of found records
 scripts/check-model.mjs
@@ -395,10 +397,36 @@ A second lead source beside the web, built to mirror the disabled Apollo integra
   model could skip it; the prompt line in `capabilityBlock` is the only enforcement. It is in
   `RECORD_FINDING_TOOLS`, so a plan using it needs a user-stated result count.
 - **Search shows no contact details.** Search results carry only a teaser (for example just
-  `gmail.com`), so `email` is always null from search. Emails (and a phone, if the plan returns one)
-  appear only after the user approves a plan and `enrichContact` runs. A phone is stored in
-  `attributes.phone` only when it is in international `+` form, so the WhatsApp icon never opens a
-  wrong chat.
+  `gmail.com`), so `email` is always null from search. Contact details come from a lookup, which
+  happens in one of two ways: the user clicks **View** on a table row (below), or the user approves
+  a plan and the model runs `enrichContact`. A phone is stored in `attributes.phone` only when it is
+  in international `+` form, so the WhatsApp icon never opens a wrong chat.
+- **The View button and the saved lookup.** The result table has a **LinkedIn** column (just the
+  profile link) and a **Contact Info** column (the mail and WhatsApp chips plus a View button).
+  View calls `POST /api/entities/[id]/contact`, which runs `revealContact()` in
+  `lib/contact-info.ts`. The first call looks the person up (`GET /person/lookup`, polling
+  `/person/checkStatus`) and saves the **full response** in the new `entities.contact_details` jsonb
+  column with `contact_fetched_at` (migration `0004`); the primary email, LinkedIn URL and an
+  international phone are also copied to `email` / `attributes.phone` so dedupe, outreach and the
+  icons keep working. Every later call returns the stored details and never calls RocketReach (the
+  panel then says "Saved earlier, no credit used"). Details show in an inline panel under the row.
+  Only people are eligible (organisations and rows with no RocketReach id, LinkedIn URL or
+  name + company have a disabled button). `contact_details` is deliberately not in `EntitySummary`, so
+  the large blob never enters message payloads or the export columns.
+- **A View click spends a credit with no plan approval, by decision.** It is the user's own explicit
+  action, on one row, against an authenticated user-scoped route. The model-driven `enrichContact`
+  tool still goes through `requireApproval()`. Both use `revealContact`, so they share the cache: a
+  person viewed in the table is never charged again by the tool, and vice versa. A double click or
+  two tabs share one in-flight lookup (an in-process map, which is enough for a single container).
+  A lookup still `searching` after about 24s returns "still processing" and saves nothing; a lookup
+  that finishes with no match is not saved either (it is not charged); a finished lookup with no
+  emails is saved so it is not paid for twice. If another record already owns the found email (unique
+  index), the details are kept and the email is not copied.
+- **Export stays in sync through a patch store.** Export reads frozen message history, so a revealed
+  email would be missing from a download. `ConversationEntitiesProvider` keeps a small patch map that
+  the table updates after a successful View (`useEntityPatcher()`), merged over the history records.
+  After a page reload the table is rebuilt from history without the patch, so a viewed person's
+  chips reappear only when View is clicked again (served from the database, no credit).
 - **Entities**: people are `type: "person"` with `attributes {title, location, website,
   rocketreachId}`; companies are `type: "organisation"` with `{industry, location, website, ticker,
   rocketreachCompanyId}`; `source: "rocketreach"`. Dedupe is the existing email / LinkedIn / name +
@@ -407,11 +435,15 @@ A second lead source beside the web, built to mirror the disabled Apollo integra
 - **`enrichContact` is the same tool name Apollo used**, so the card and the export (which lists
   `tool-enrichContact` and `tool-searchRocketReach` in `lib/export.ts`) work unchanged.
 - **Limits are read live, not hardcoded.** `rocketReachCredits()` calls the free `GET /account` and
-  uses the *monthly* person-search and company-search rate limits plus `standard_lookup` credits.
+  uses the *monthly* person-search and company-search rate limits. Lookups are
+  `max(standard_lookup, person_export)` capped by the monthly lookup limit, because RocketReach
+  draws a lookup from person-export credits first (reading only `standard_lookup` wrongly reported 0
+  once that pool was spent but exports remained).
   Search stops with `fallback: "findLeads"` at zero; the reveal batch is capped to
   `min(MAX_ACTION_BATCH, lookups left)` and each result says if a person was skipped for lack of
-  credits. The key seen at integration time was a free tier: 50 person searches and 50 company
-  searches a month, 3 email lookups, 0 phone lookups. A lookup that is still processing after about
+  credits. The key first seen at integration time was a free tier (50 person searches and 50 company
+  searches a month, 3 email lookups, 0 phone lookups); it was later seen with much larger
+  allowances (thousands of searches and person-export credits), so do not assume either. A lookup that is still processing after about
   24s is reported as pending rather than blocking the request.
 - **Verified against the live API, not the docs**, which disagreed with each other: person search is
   `POST /api/v2/person/search` with `{query:{current_title, current_employer, location, keyword},
@@ -419,12 +451,14 @@ A second lead source beside the web, built to mirror the disabled Apollo integra
   `POST /api/v2/searchCompany` with `{query:{name, industry, location, keyword}, ...}` and returns
   `{companies:[{id, name, email_domain, industry_str, city, region, country_code}]}`.
   `/company/search` is a 404. The lookup and `checkStatus` request/response shapes were written from
-  the docs and **not yet exercised live** (the free plan has only 3 lookups); check the first real
-  reveal.
+  the docs and **not yet exercised live**; check the first real View click. Because the raw response
+  is stored in `contact_details`, a wrong parser (`pickEmail`, `toContactView`) can be fixed later
+  without another lookup.
 - **The env var is spelled `ROKET_REACH_API_KEY`** in the existing `.env*` files; `env.rocketReachApiKey`
   also accepts `ROCKETREACH_API_KEY`.
 - **Known gaps**: the "N lookups left" figure is in the tool result but the UI shows only a one-line
-  summary; the model is not given a way to check credits without spending a search.
+  summary; the model is not given a way to check credits without spending a search; whether
+  re-running a lookup that was left pending is charged twice is unverified.
 
 ### Authentication and the profile gate (step 3)
 

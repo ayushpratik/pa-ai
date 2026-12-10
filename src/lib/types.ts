@@ -111,6 +111,16 @@ export type EntitySummary = {
   contacted?: boolean;
 };
 
+/** What the result table shows for a person after a RocketReach lookup. */
+export type ContactView = {
+  emails: { email: string; type: string | null; validity: string | null }[];
+  phones: { number: string; type: string | null }[];
+  title: string | null;
+  employer: string | null;
+  location: string | null;
+  linkedinUrl: string | null;
+};
+
 export type OutreachDraft = {
   id: string;
   entityId: string;

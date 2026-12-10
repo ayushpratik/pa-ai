@@ -186,6 +186,10 @@ export const entities = pgTable(
       .default(sql`'{}'::jsonb`),
     source: text("source"),
     sourceUrl: text("source_url"),
+    // The full RocketReach lookup response, saved the first time a user clicks
+    // View so it is never fetched (or paid for) twice. Null until then.
+    contactDetails: jsonb("contact_details").$type<Record<string, unknown> | null>(),
+    contactFetchedAt: timestamp("contact_fetched_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),

@@ -7,7 +7,6 @@ import {
   getEntities,
   listEntities,
   saveEntities,
-  updateEntityContact,
   type EntityInput,
 } from "@/lib/entities";
 import { sendMail } from "@/lib/mailer";
@@ -24,10 +23,10 @@ import {
 } from "@/lib/plans";
 import { loadMessages } from "@/lib/conversations";
 // import { apolloEnrich, apolloSearchPeople } from "@/lib/tools/apollo";
+// (restoring the Apollo block below also needs updateEntityContact from "@/lib/entities")
+import { revealContact } from "@/lib/contact-info";
 import {
-  RocketReachError,
   rocketReachCredits,
-  rocketReachEnrich,
   rocketReachSearchCompanies,
   rocketReachSearchPeople,
 } from "@/lib/tools/rocketreach";
@@ -680,63 +679,42 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
 
         const entities = await getEntities(userId, entityIds.slice(0, MAX_ACTION_BATCH));
 
-        let budget: number;
-        try {
-          budget = Math.min(MAX_ACTION_BATCH, (await rocketReachCredits()).lookups);
-        } catch (error) {
-          return {
-            error:
-              error instanceof Error ? error.message : "Could not check RocketReach credits.",
-          };
-        }
-
         const enriched = [];
         let spent = 0;
+        let outOfCredits = false;
 
         for (const entity of entities) {
           if (entity.email) {
             enriched.push({ ...entity, note: "Already had an email." });
             continue;
           }
-          if (budget <= 0) {
+          if (outOfCredits) {
             enriched.push({
               ...entity,
               note: "No RocketReach lookup credits left for this one.",
             });
             continue;
           }
-          budget--;
-          spent++;
-          try {
-            const id = entity.attributes?.rocketreachId;
-            const match = await rocketReachEnrich({
-              rocketreachId: typeof id === "string" ? id : null,
-              name: entity.name,
-              organization: entity.organization,
-              linkedinUrl: entity.linkedinUrl,
-            });
-            const updated = await updateEntityContact(userId, entity.id, {
-              email: match.email,
-              linkedinUrl: match.linkedinUrl,
-              attributes: match.phone ? { phone: match.phone } : undefined,
-            });
-            enriched.push({
-              ...(updated ?? entity),
-              note: match.pending
-                ? "RocketReach is still processing this one; run enrichContact on it again in a minute."
-                : match.email
-                  ? "Email found."
-                  : "No email found; use LinkedIn for this one.",
-            });
-          } catch (error) {
-            enriched.push({
-              ...entity,
-              note:
-                error instanceof RocketReachError || error instanceof Error
-                  ? error.message
-                  : "Enrichment failed.",
-            });
+
+          // Shared with the table's View button: a person already looked up is
+          // answered from our database and costs nothing.
+          const result = await revealContact(userId, entity.id);
+          if (!result.ok) {
+            if (result.reason === "no-credits") outOfCredits = true;
+            enriched.push({ ...entity, note: result.message });
+            continue;
           }
+          if (!result.cached) spent++;
+
+          const [updated] = await getEntities(userId, [entity.id]);
+          enriched.push({
+            ...(updated ?? entity),
+            note: result.email
+              ? result.cached
+                ? "Email found (saved earlier, no credit used)."
+                : "Email found."
+              : "No email found; use LinkedIn for this one.",
+          });
         }
 
         return { entities: enriched, lookupsAttempted: spent };

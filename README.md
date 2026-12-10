@@ -82,7 +82,7 @@ environment settings (production).
 | --- | --- |
 | `SEARCH_API_KEY` (Serper.dev) | `searchWeb` returns a setup message and the assistant says it cannot research |
 | `APOLLO_API_KEY` | The `searchApollo` and `enrichContact` tools are not registered at all; the assistant falls back to web research |
-| `ROKET_REACH_API_KEY` (also accepted as `ROCKETREACH_API_KEY`) | The `searchRocketReach` and `enrichContact` tools are not registered at all; the assistant falls back to web research. A free-tier key allows about 50 person searches and 50 company searches a month and 3 email lookups in total; the app reads the live numbers from RocketReach's `/account` and stops cleanly at zero |
+| `ROKET_REACH_API_KEY` (also accepted as `ROCKETREACH_API_KEY`) | The `searchRocketReach` and `enrichContact` tools are not registered at all, and the result table's **View** button (which looks a person up on RocketReach) fails; the assistant falls back to web research. Search and lookup allowances depend on your RocketReach plan; the app reads the live numbers from RocketReach's `/account` and stops cleanly at zero. A View click spends one lookup the first time, then is served from the database |
 | `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS` | SMTP is treated as unconfigured (**all three** are required); `EMAIL_TRANSPORT=auto` falls through to Gmail |
 | `GOOGLE_OAUTH_CLIENT_ID` / `_SECRET` | The "Connect Google" button and the "Continue with Google" sign-in button are both hidden. Email/password sign-in still works |
 | `SEND_EMAIL` | Treated as `none` — drafts only, nothing is delivered |
@@ -126,6 +126,7 @@ into [drizzle/](drizzle/) and committed. You do not write SQL by hand.
 
 ```bash
 npm run db:migrate     # apply pending migrations (run this on every deploy)
+                        # (migration 0004 adds entities.contact_details and contact_fetched_at for the View button)
 npm run db:generate    # regenerate a migration after editing src/db/schema.ts
 npm run db:studio      # browse the data in Drizzle Studio
 ```
