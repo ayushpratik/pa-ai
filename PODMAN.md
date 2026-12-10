@@ -153,8 +153,12 @@ Write the file. Replace `PASTE_YOUR_GEMINI_KEY_HERE` first, or fix it afterwards
 ```bash
 cat > ~/sales-ai/.env <<EOF
 # --- Required ---
+MODEL_PROVIDER=google
 GOOGLE_GENERATIVE_AI_API_KEY=PASTE_YOUR_GEMINI_KEY_HERE
 GEMINI_MODEL=gemini-3.5-flash-lite
+# To use Claude instead: MODEL_PROVIDER=anthropic, then fill in these two.
+ANTHROPIC_API_KEY=
+ANTHROPIC_MODEL=claude-haiku-5-5
 AUTH_SECRET=${AUTHSECRET}
 APP_URL=https://pa-ai.kishul.com
 

@@ -1,5 +1,7 @@
 # Business Development Ninja - Cost Estimate
 
+> Note: every figure here assumes Gemini 3.5 Flash-Lite. The app can also run on Claude (`MODEL_PROVIDER=anthropic`, default `claude-haiku-5-5`), whose token prices differ. Re-verify Anthropic's published prices before using this for Claude; no Claude figures are included.
+
 Prepared 2026-11-20 as an input to the pricing model. This is a modeled estimate, not
 measured usage. Vendor prices come from third-party summaries (the vendors' own pages could not
 be retrieved), so confirm each figure on the vendor site before fixing a price.

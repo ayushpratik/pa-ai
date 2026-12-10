@@ -16,6 +16,7 @@
     "undici": "^6.28.0"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^3.0.148",
     "@ai-sdk/google": "^3.0.104",
     "@ai-sdk/react": "^3.0.248",
     "ai": "^6.0.246",

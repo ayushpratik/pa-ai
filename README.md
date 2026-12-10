@@ -8,7 +8,7 @@ The assistant is deliberately domain-agnostic — sales outreach is the first us
 not the only one. The domain lives in your profile and in learned memories, not in the
 schema or the prompt.
 
-Stack: Next.js 16 (App Router) + React 19 + TypeScript, Vercel AI SDK v6 with Gemini,
+Stack: Next.js 16 (App Router) + React 19 + TypeScript, Vercel AI SDK v6 with Gemini or Claude (switchable),
 PostgreSQL + Drizzle ORM, Tailwind v4 + shadcn/ui, nodemailer / Gmail API for sending.
 
 ---
@@ -19,7 +19,7 @@ PostgreSQL + Drizzle ORM, Tailwind v4 + shadcn/ui, nodemailer / Gmail API for se
 | --- | --- |
 | Node.js 20.9+ | `node --env-file` is used by the db scripts; Node 20+ is required |
 | PostgreSQL 14+ | Any Postgres works — local, RDS, Neon, Supabase, Railway |
-| A Gemini API key | Free tier is enough to start: https://aistudio.google.com/apikey |
+| A Gemini API key **or** a Claude API key | Gemini free tier is enough to start: https://aistudio.google.com/apikey. Claude needs prepaid API credit from https://console.anthropic.com (a claude.ai subscription does not include API access). Only the provider you select needs a key |
 
 Everything else (web search, Apollo, email sending, Google sign-in) is optional and
 degrades cleanly — see [What each variable does](#3-what-each-variable-does).
@@ -62,7 +62,8 @@ environment settings (production).
 
 | Variable | Value | Notes |
 | --- | --- | --- |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | Gemini API key | https://aistudio.google.com/apikey |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | Gemini API key | https://aistudio.google.com/apikey. Required when `MODEL_PROVIDER` is `google` (the default) |
+| `ANTHROPIC_API_KEY` | Claude API key | https://console.anthropic.com/settings/keys. Required when `MODEL_PROVIDER=anthropic` |
 | `DATABASE_URL` | `postgresql://user:pass@host:5432/sales_ai` | Add `?sslmode=require` for most hosted Postgres |
 | `AUTH_SECRET` | `openssl rand -base64 32` | Pepper for session tokens. Rotating it signs **everyone** out — that is the intended emergency lever |
 
@@ -70,7 +71,9 @@ environment settings (production).
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model ids change between releases. Always confirm with `npm run check:model` rather than assuming |
+| `MODEL_PROVIDER` | `google` | `google` (Gemini) or `anthropic` (Claude). Switches every model call; restart the app (recreate the container on a server) after changing it. An invalid value is reported as a setup error in the chat response |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Used when `MODEL_PROVIDER=google`. Model ids change between releases. Always confirm with `npm run check:model` rather than assuming |
+| `ANTHROPIC_MODEL` | `claude-haiku-5-5` | Used when `MODEL_PROVIDER=anthropic`. Confirm with `npm run check:model` |
 | `APP_URL` | `http://localhost:3000` | Your public origin. Used to build the OAuth redirect URIs when they are not set explicitly. **Set this in production** |
 
 ### Optional — each one unlocks a capability
@@ -297,7 +300,9 @@ production-specific values:
 DATABASE_URL=postgresql://salesai:<password>@host.containers.internal:5432/sales_ai
 APP_URL=https://pa.kishul.com
 AUTH_SECRET=<openssl rand -base64 32>
-GOOGLE_GENERATIVE_AI_API_KEY=...
+MODEL_PROVIDER=google            # or anthropic
+GOOGLE_GENERATIVE_AI_API_KEY=...  # needed for google
+ANTHROPIC_API_KEY=...             # needed for anthropic
 GOOGLE_LOGIN_REDIRECT_URI=https://pa.kishul.com/api/auth/google/callback
 GOOGLE_OAUTH_REDIRECT_URI=https://pa.kishul.com/api/integrations/google/callback
 SEND_EMAIL=none
@@ -325,7 +330,7 @@ podman build --target migrator -t sales-ai-migrate:latest .
 ```
 
 Neither build needs an API key, a database, or any environment file — `lib/model.ts` builds
-the Gemini provider lazily and `src/db/index.ts` opens the Postgres pool on first use, both
+the model provider lazily and `src/db/index.ts` opens the Postgres pool on first use, both
 so `next build` runs on a bare machine.
 
 `next build` needs roughly **4 GB of RAM**; on a 2 GB server it is killed by the OOM killer
@@ -492,7 +497,7 @@ host avoids that.
 | --- | --- |
 | `Missing required environment variable X` | Copy `.env.example` to `.env.local` and fill it in; in production set it on the host |
 | `npm run db:migrate` cannot find the env file | The script reads `.env.local`. On a server use `DATABASE_URL=... npx drizzle-kit migrate` instead |
-| Model errors on every chat turn | Run `npm run check:model` — the `GEMINI_MODEL` id is probably retired |
+| Model errors on every chat turn | Run `npm run check:model` — the `GEMINI_MODEL` / `ANTHROPIC_MODEL` id is probably retired, or the key for the active `MODEL_PROVIDER` is missing |
 | Google button missing on the login page | `GOOGLE_OAUTH_CLIENT_ID` / `_SECRET` are not set |
 | `redirect_uri_mismatch` | The callback URL is not registered in the Google console, or `APP_URL` does not match the deployed domain |
 | Emails drafted but never delivered | `SEND_EMAIL` is `none` (the default), or it holds an invalid value and fell back to `none` |
@@ -516,7 +521,7 @@ host avoids that.
 | `npm run db:generate` | Generate a migration from `src/db/schema.ts` |
 | `npm run db:migrate` | Apply pending migrations |
 | `npm run db:studio` | Drizzle Studio |
-| `npm run check:model` | Verify `GEMINI_MODEL` against the live `models.list` endpoint |
+| `npm run check:model` | Verify the active provider's model id (`GEMINI_MODEL` or `ANTHROPIC_MODEL`) against its live models endpoint |
 
 Architecture, conventions, and the reasoning behind the design decisions are documented
 in [CLAUDE.md](CLAUDE.md).

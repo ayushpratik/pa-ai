@@ -3,7 +3,7 @@
 #   podman build --target migrator -t sales-ai-migrate:latest .
 #
 # No environment variables are needed at build time. lib/model.ts constructs the
-# Gemini provider lazily so `next build` works without an API key or a database.
+# model provider lazily so `next build` works without an API key or a database.
 
 # Install every dependency, dev included, since the build and the migrator need them.
 FROM node:22-alpine AS deps

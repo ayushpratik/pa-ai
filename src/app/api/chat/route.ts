@@ -7,7 +7,7 @@ import {
   streamText,
   type UIMessage,
 } from "ai";
-import { chatModel } from "@/lib/model";
+import { activeModelLabel, chatModel } from "@/lib/model";
 import { buildSystemPrompt } from "@/lib/prompts";
 import { buildTools } from "@/lib/tools";
 import { isInScope, OFF_TOPIC_REPLY } from "@/lib/scope";
@@ -85,8 +85,8 @@ export async function POST(req: Request) {
     model = chatModel();
     system = await buildSystemPrompt(userId, Object.keys(tools));
   } catch (error) {
-    // Missing or unreadable GOOGLE_GENERATIVE_AI_API_KEY. Surface the setup
-    // message instead of an opaque 500.
+    // Missing key for the active MODEL_PROVIDER, or an invalid provider value.
+    // Surface the setup message instead of an opaque 500.
     console.error("Model configuration error", error);
     return Response.json(
       { error: error instanceof Error ? error.message : "Model not configured" },
@@ -128,7 +128,7 @@ export async function POST(req: Request) {
     stopWhen: stepCountIs(MAX_STEPS),
     messages: await convertToModelMessages(messages),
     onError({ error }) {
-      console.error("Gemini stream error", error);
+      console.error(`Model stream error (${activeModelLabel()})`, error);
     },
   });
 

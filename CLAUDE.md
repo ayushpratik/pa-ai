@@ -48,8 +48,8 @@ learned memories.
 | Layer | Choice |
 | --- | --- |
 | Framework | Next.js 16 (App Router, Turbopack), React 19, TypeScript |
-| AI | Vercel AI SDK v6 (`ai`, `@ai-sdk/react`) with `@ai-sdk/google` |
-| Model | Gemini Flash Lite, set via `GEMINI_MODEL` |
+| AI | Vercel AI SDK v6 (`ai`, `@ai-sdk/react`) with `@ai-sdk/google` and `@ai-sdk/anthropic` |
+| Model | Gemini Flash Lite (`GEMINI_MODEL`) or Claude Haiku (`ANTHROPIC_MODEL`), chosen by `MODEL_PROVIDER` |
 | Database | PostgreSQL + Drizzle ORM (`postgres-js` driver) |
 | UI | Tailwind CSS v4 + shadcn/ui (radix base, nova preset), lucide-react |
 | Tool schemas | `zod` (a direct dependency since step 2, not just a transitive one) |
@@ -76,7 +76,9 @@ npm run check:model            # confirms GEMINI_MODEL exists on the live API
 npm run dev
 ```
 
-Get a Gemini API key at https://aistudio.google.com/apikey.
+Get a Gemini API key at https://aistudio.google.com/apikey, or a Claude API key at
+https://console.anthropic.com/settings/keys and set `MODEL_PROVIDER=anthropic` (a claude.ai
+subscription does not include API access; the Console is billed separately).
 
 `README.md` is the deployment-facing document: prerequisites, every environment variable
 and what breaks without it, database setup for local and hosted Postgres, the Google
@@ -85,10 +87,12 @@ operator must supply (env, migrations, account, profile gate). This file stays t
 architecture and decisions record — keep operator instructions in the README and
 reasoning here, and update the README when a variable, script, or migration step changes.
 
-Everything beyond the Gemini key and the database is optional and degrades cleanly:
+Everything beyond the active model provider's key and the database is optional and degrades cleanly:
 
 | Variable | Effect when missing |
 | --- | --- |
+| `MODEL_PROVIDER` | Unset means `google`. An invalid value is reported as a setup error in the chat response |
+| `ANTHROPIC_API_KEY` | Required only when `MODEL_PROVIDER=anthropic`; otherwise never read |
 | `SEARCH_API_KEY` (Serper.dev) | `searchWeb` returns a setup message; the assistant tells the user it cannot research |
 | `ROKET_REACH_API_KEY` | The `searchRocketReach` and `enrichContact` tools are not registered at all, and the prompt says no contact database is connected |
 | `APOLLO_API_KEY` | The `searchApollo` and `enrichContact` tools are not registered at all, and the prompt says so |
@@ -146,7 +150,7 @@ src/
   components/ui/                   shadcn primitives
   db/schema.ts, db/index.ts        Drizzle schema and client
   lib/env.ts                       validated env access, CURRENT_USER_ID, SEND_EMAIL
-  lib/model.ts                     lazily constructed Gemini provider
+  lib/model.ts                     lazily constructed model provider (Gemini or Claude)
   lib/prompts.ts                   composed orchestrator prompt
   lib/scope.ts                     off-topic classifier + fixed refusal reply
   lib/conversations.ts             conversation/message data access
@@ -176,8 +180,18 @@ drizzle/                           generated migrations
   and `not-allowed` on disabled ones. Tailwind v4 preflight resets buttons to `default`, which
   is why this is needed. Do not add per-component `cursor-pointer`; a clickable `div` should
   use `role="button"` so it is covered.
-- **Model id is config, not code.** Gemini model ids change between releases. Always confirm
-  with `npm run check:model` rather than assuming an id is valid.
+- **Model id is config, not code.** Model ids change between releases. Always confirm with
+  `npm run check:model` (it checks the active provider) rather than assuming an id is valid.
+- **The model vendor is one env variable.** `MODEL_PROVIDER=google|anthropic` (default google)
+  is read by `chatModel()` in `lib/model.ts`, which every model call uses (chat stream, scope
+  classifier, extraction, memory), so they all switch together. Each vendor's provider is built
+  lazily and only the active vendor's key is required. Switching takes effect on restart (recreate
+  the container on a server). History is stored as provider-neutral AI SDK parts, so a thread can
+  change provider, but reasoning blocks from one vendor may be rejected by the other on a
+  mid-thread switch; retest if that appears. `activeModelLabel()` names the active model in logs.
+  The default Claude model is `claude-haiku-5-5` (`ANTHROPIC_MODEL`). Not yet verified live with a
+  Claude key: structured-output behaviour of `entitySchema.attributes` and large (100-record)
+  extraction outputs; set `maxOutputTokens` on those `generateObject` calls if Claude truncates.
 - **`messages.id` is `text`, not `uuid`.** The AI SDK client generates nanoid-style message
   ids. A `uuid` column rejects every real request.
 - **`toUIMessageStreamResponse` must be passed `generateMessageId`.** Without it the SDK
@@ -197,7 +211,7 @@ drizzle/                           generated migrations
   generation never loses what the user typed. The assistant message is written in the
   stream's `onFinish`, which also fires on abort.
 - **`lib/model.ts` builds the provider lazily.** Reading the API key at module load breaks
-  `next build` in environments without the key.
+  `next build` in environments without the key, and the inactive vendor's key must never be needed.
 - **`db/index.ts` opens the Postgres pool lazily too**, behind a `Proxy` around the drizzle
   instance, for the same reason: `next build` collects page data by importing every route,
   so a connection at module load made `DATABASE_URL` a build-time requirement. That only

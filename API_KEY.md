@@ -107,3 +107,26 @@ in `.env.example` (see the note in `CLAUDE.md`): that key must be revoked.
   AI Studio keys table, and that the server was recreated (step 6), not just edited.
 - If you must stay on the free tier, the app needs to slow its model calls (fewer parallel
   page reads in `src/lib/tools/find-leads.ts`). That is a code change, not a key change.
+
+---
+
+# Switching to Claude (Anthropic) instead
+
+The app can use Claude instead of Gemini. This also avoids the Gemini free-tier limit.
+
+1. **Use the API, not the subscription.** A claude.ai Pro or Max plan does not include API
+   access. Go to https://console.anthropic.com, open **Billing**, and add prepaid credit.
+2. Open https://console.anthropic.com/settings/keys, click **Create Key**, and copy it once.
+3. In `.env.local` (and `.env`, `.env.production`, and the server `.env`) set:
+
+   ```
+   MODEL_PROVIDER=anthropic
+   ANTHROPIC_API_KEY=sk-ant-...
+   ANTHROPIC_MODEL=claude-haiku-5-5
+   ```
+
+4. Check it: `npm run check:model` should list `claude-haiku-5-5` and say OK.
+5. Restart `npm run dev`. On a server, edit the server `.env` and recreate the app container.
+
+To go back to Gemini, set `MODEL_PROVIDER=google` (or remove the line) and restart. Only the key
+for the selected provider is required. Never put a real key in `.env.example`.

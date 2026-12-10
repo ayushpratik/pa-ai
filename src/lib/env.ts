@@ -36,7 +36,31 @@ function optional(name: string): string | undefined {
 
 const SEND_EMAIL_MODES: SendEmailMode[] = ["none", "test", "send"];
 
+export type ModelProvider = "google" | "anthropic";
+const MODEL_PROVIDERS: ModelProvider[] = ["google", "anthropic"];
+
 export const env = {
+  /**
+   * Which vendor serves every model call. Unset means google, so deployments
+   * that predate this setting keep working. Only the chosen vendor's key is
+   * required.
+   */
+  get modelProvider(): ModelProvider {
+    const value = optional("MODEL_PROVIDER")?.toLowerCase();
+    if (!value) return "google";
+    if (!MODEL_PROVIDERS.includes(value as ModelProvider)) {
+      throw new Error(
+        `Invalid MODEL_PROVIDER "${value}". Use one of: ${MODEL_PROVIDERS.join(", ")}.`,
+      );
+    }
+    return value as ModelProvider;
+  },
+  get anthropicApiKey(): string {
+    return required("ANTHROPIC_API_KEY");
+  },
+  get anthropicModel(): string {
+    return process.env.ANTHROPIC_MODEL?.trim() || "claude-haiku-5-5";
+  },
   get googleApiKey(): string {
     return required("GOOGLE_GENERATIVE_AI_API_KEY");
   },
