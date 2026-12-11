@@ -12,7 +12,8 @@ const CONTEXT_MESSAGES = 5;
 const CLASSIFIER_PROMPT = `You are a strict topic gate for a lead-finding assistant. Decide whether the user's LATEST message is in scope.
 
 IN SCOPE:
-- Finding leads: searching for people, companies, investors, suppliers, buyers or other prospects, including stating how many results are wanted.
+- Finding leads: searching for people, companies, investors, suppliers, buyers, candidates, professionals or other prospects, including stating how many results are wanted.
+- Long, multi-line search briefs that list criteria (education, graduation years, employer, designation, location, seniority, industry) and name sources to search (LinkedIn, alumni networks, directories). A detailed brief is still a lead search; judge it by its purpose, not its length or format.
 - Enriching leads with contact details.
 - Drafting, editing and sending outreach to leads.
 - Listing, filtering, exporting or managing leads already found.
@@ -55,6 +56,9 @@ export async function isInScope(messages: UIMessage[]): Promise<boolean> {
       system: CLASSIFIER_PROMPT,
       prompt: transcript,
     });
+    if (!object.inScope) {
+      console.warn("Scope classifier ruled out of scope:", transcript.slice(-300));
+    }
     return object.inScope;
   } catch (error) {
     console.error("Scope classifier failed; blocking the message", error);

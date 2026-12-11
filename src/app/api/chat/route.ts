@@ -26,6 +26,35 @@ export const maxDuration = 300;
 // Large result counts (up to 100) need many search / extract / save rounds.
 const MAX_STEPS = 48;
 
+/**
+ * Reasoning blocks are display-only. Anthropic signs each one against the
+ * system prompt and conversation it came from, so replaying them after the
+ * prompt changes (or after a provider switch) is rejected with "Invalid
+ * signature in thinking block". Dropping them from the history sent to the
+ * model loses nothing the model needs; the UI still shows them from the DB.
+ */
+function withoutReasoning(messages: UIMessage[]): UIMessage[] {
+  return messages.map((message) => ({
+    ...message,
+    parts: message.parts.filter((part) => part.type !== "reasoning"),
+  }));
+}
+
+/** Turn raw provider errors into text a user can act on. */
+function readableError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  if (/signature|thinking/i.test(raw)) {
+    return "This conversation holds saved reasoning from an earlier version of the assistant. Press Retry, or start a new chat.";
+  }
+  if (/rate.?limit|429|overloaded|quota/i.test(raw)) {
+    return "The AI service is busy or over its limit. Wait a moment and press Retry.";
+  }
+  if (/api.?key|unauthori[sz]ed|401|403/i.test(raw)) {
+    return "The AI service rejected the API key. Ask the operator to check the key in the environment settings.";
+  }
+  return "The assistant could not complete this request. Press Retry; if it keeps happening, check the server logs.";
+}
+
 type ChatRequest = {
   id?: string;
   messages?: UIMessage[];
@@ -126,7 +155,7 @@ export async function POST(req: Request) {
     system,
     tools,
     stopWhen: stepCountIs(MAX_STEPS),
-    messages: await convertToModelMessages(messages),
+    messages: await convertToModelMessages(withoutReasoning(messages)),
     onError({ error }) {
       console.error(`Model stream error (${activeModelLabel()})`, error);
     },
@@ -174,10 +203,7 @@ export async function POST(req: Request) {
     onError(error) {
       // Returned to the client as the stream's error text.
       console.error("Chat stream failed", error);
-      if (error instanceof Error) {
-        return error.message;
-      }
-      return "The model request failed. Check the server logs.";
+      return readableError(error);
     },
   });
 }

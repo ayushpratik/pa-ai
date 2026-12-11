@@ -37,9 +37,9 @@ enriching contacts, drafting/sending outreach, managing found leads, and related
 profile/preferences; everything else gets the fixed `OFF_TOPIC_REPLY`. Enforced twice:
 the `## Scope` section of the base prompt, and `isInScope()` in `lib/scope.ts`, a
 `generateObject` classifier run in `api/chat/route.ts` before the main model (the refusal is
-persisted and streamed without tools or memory extraction). The classifier sees the last 5
+persisted and streamed without tools or memory extraction). The main model can also refuse on its own: a reply that shows a "Reasoning" block with the fixed sentence came from the base prompt's `## Scope` section, not the classifier (the classifier path never emits reasoning). That section now names candidates/professionals and criteria-style briefs as in scope, and says an unsupported filter (religion) is dropped with a note rather than refusing the whole request. The classifier sees the last 5
 messages so short answers ("30", "Approved...") pass, **fails closed** on error (the message is
-refused), and costs one small model call per user message. The schema and lead
+refused), and costs one small model call per user message. The classifier prompt explicitly lists long criteria-style briefs (education, years, employer, location, named sources) as in scope, after a detailed candidate search was refused; a ruling of out-of-scope is logged (`console.warn`) so a refusal can be told apart from a classifier error (logged as an error, fail closed). The schema and lead
 type stay generic (prospects, investors, suppliers); the domain lives in the profile and
 learned memories.
 
@@ -202,6 +202,11 @@ drizzle/                           generated migrations
   assistant reply then inserted under the id `""`, and `saveMessage`'s
   `onConflictDoNothing` collapsed them all into one row. Silent: no error, no log line.
   That was the cause of the long-standing "assistant replies are not persisted" bug.
+- **Reasoning parts are stripped from history before the model call** (`withoutReasoning` in
+  `api/chat/route.ts`). Anthropic binds each thinking block's signature to the system prompt, so
+  any prompt edit made old threads fail with "Invalid `signature` in `thinking` block". They stay
+  in the database for display only. Stream errors go through `readableError`, which maps known
+  provider failures (signature, rate limit, bad key) to plain sentences for the chat error banner.
 - **`messages.parts` is `jsonb`** holding the AI SDK parts array, so tool calls and reasoning
   blocks persist without a migration. Do not flatten it to a text column.
 - **Only terminal tool parts are persisted.** `saveMessage` drops `tool-*` and `dynamic-tool`
