@@ -4,6 +4,7 @@ import { z } from "zod";
 import { env } from "@/lib/env";
 import { chatModel } from "@/lib/model";
 import {
+  getContactDetails,
   getEntities,
   listEntities,
   saveEntities,
@@ -19,14 +20,19 @@ import {
 import {
   createPlan,
   findActiveApprovedPlan,
+  latestCriteria,
   setPlanStatusAsModel,
 } from "@/lib/plans";
 import { loadMessages } from "@/lib/conversations";
 // import { apolloEnrich, apolloSearchPeople } from "@/lib/tools/apollo";
 // (restoring the Apollo block below also needs updateEntityContact from "@/lib/entities")
 import { revealContact } from "@/lib/contact-info";
+import { screenRecords } from "@/lib/screening";
+import { needsFacts, normalizeCriteria } from "@/lib/screening-rules";
+import type { EntitySummary, Screening, SearchCriteria } from "@/lib/types";
 import {
   rocketReachCredits,
+  PAGE_SIZE,
   rocketReachSearchCompanies,
   rocketReachSearchPeople,
 } from "@/lib/tools/rocketreach";
@@ -42,6 +48,9 @@ const MAX_RESULTS = 100;
 // MAX_RESULTS so one approved call cannot burn 100 lookup credits or send 100
 // emails, and stays inside the route's maxDuration.
 const MAX_ACTION_BATCH = 25;
+
+// Screening drops records, so one search call may read further pages.
+const MAX_SEARCH_PAGES = 3;
 
 function resultCount(limit: number | undefined): number {
   if (!limit || limit < 1) return DEFAULT_RESULTS;
@@ -134,6 +143,38 @@ async function requireApproval(userId: string, conversationId: string) {
   return { blocked: false as const, plan };
 }
 
+const askForCriteria = {
+  blocked: true as const,
+  reason: "criteria" as const,
+  error:
+    "A plan that finds people or organisations needs `criteria`. Call proposePlan again with every filter the user stated.",
+};
+
+const criteriaSchema = z.object({
+  recordType: z
+    .enum(["person", "organisation", "any"])
+    .describe("What the user wants back. \"person\" for candidates or professionals."),
+  gender: z.enum(["male", "female"]).nullable(),
+  schools: z
+    .array(z.string())
+    .describe(
+      "Every acceptable institution by its full name; any one qualifies. A ranking is not a name: for \"top 20 MBA\" list all 20 schools (Wharton School, Harvard Business School, INSEAD, London Business School, ...) and for \"top 10 engineering\" all 10 (MIT, Stanford University, ...), plus any named group. For a whole group give only the shared name once (\"Indian Institute of Technology\", \"Indian Institute of Management\"), which covers every campus. Results are searched by this list, so a school left out hides its graduates. Empty when education does not matter.",
+    ),
+  educationRule: z.string().nullable().describe("The education requirement in full."),
+  degrees: z.array(z.string()).describe("Only degrees every acceptable record needs."),
+  majors: z.array(z.string()).describe("Only majors every acceptable record needs."),
+  gradYearFrom: z.number().nullable().describe("Undergraduate graduation year, earliest."),
+  gradYearTo: z.number().nullable().describe("Undergraduate graduation year, latest."),
+  countries: z
+    .array(z.string())
+    .describe("Current country of residence as ISO alpha-2 codes, e.g. [\"AE\"]."),
+  titles: z.array(z.string()).describe("Required job titles."),
+  employers: z.array(z.string()).describe("Required current employers."),
+  other: z
+    .array(z.string())
+    .describe("Any other requirement the user stated. Never religion."),
+});
+
 const entitySchema = z.object({
   type: z
     .string()
@@ -152,6 +193,86 @@ const entitySchema = z.object({
 });
 
 export function buildTools(conversationId: string, userId: string): ToolSet {
+  /**
+   * The filters to enforce, read from the database so the model cannot leave
+   * them out of a search call.
+   */
+  async function searchGate() {
+    const gate = await requireApproval(userId, conversationId);
+    if (gate.blocked) return gate;
+    const criteria =
+      gate.plan.criteria ?? (await latestCriteria(userId, conversationId));
+    return { blocked: false as const, criteria };
+  }
+
+  /** Screens first, so rejected records are never saved or shown. */
+  async function screenAndSave(
+    criteria: SearchCriteria | null,
+    records: { entity: EntityInput; countryCode?: string | null }[],
+    options: { schoolFilteredAtSource?: boolean; limit?: number } = {},
+  ): Promise<{ entities: EntitySummary[]; removed: number }> {
+    const named = records.filter((r) => r.entity.name.trim());
+    const verdicts = criteria
+      ? await screenRecords(
+          criteria,
+          named.map(({ entity, countryCode }) => ({
+            type: entity.type,
+            evidence: JSON.stringify({ ...entity, countryCode }),
+          })),
+          options,
+        )
+      : null;
+
+    const kept: { entity: EntityInput; screening?: Screening }[] = [];
+    let removed = 0;
+    named.forEach(({ entity }, i) => {
+      const screening = verdicts?.[i];
+      if (screening?.status === "rejected") removed++;
+      else kept.push({ entity, screening });
+    });
+
+    const chosen = kept.slice(0, options.limit ?? kept.length);
+    const saved = await saveEntities(userId, chosen.map((k) => k.entity));
+    return {
+      entities: saved.map((entity, i) => ({
+        ...entity,
+        screening: chosen[i]?.screening,
+      })),
+      removed,
+    };
+  }
+
+  /**
+   * A lookup brings education and location the search never had, so records
+   * with a stored lookup are screened again. Costs no lookup credit.
+   */
+  async function rescreen<T extends EntitySummary>(records: T[]): Promise<T[]> {
+    const criteria = await latestCriteria(userId, conversationId);
+    if (!criteria || !needsFacts(criteria)) return records;
+
+    const details = await getContactDetails(userId, records.map((r) => r.id));
+    const known = records.filter((r) => details.has(r.id));
+    const verdicts = await screenRecords(
+      criteria,
+      known.map((record) => {
+        const lookup = details.get(record.id)!;
+        return {
+          type: record.type,
+          evidence: JSON.stringify({
+            name: record.name,
+            title: lookup.current_title,
+            employer: lookup.current_employer,
+            location: lookup.location,
+            countryCode: lookup.country_code,
+            education: lookup.education,
+          }),
+        };
+      }),
+    );
+    const byId = new Map(known.map((r, i) => [r.id, verdicts[i]]));
+    return records.map((r) => ({ ...r, screening: byId.get(r.id) }));
+  }
+
   const tools: ToolSet = {
     proposePlan: tool({
       description:
@@ -177,6 +298,11 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
           )
           .min(1)
           .max(8),
+        criteria: criteriaSchema
+          .nullable()
+          .describe(
+            "Every filter the search must honour, shown to the user and enforced on results. Null only when the plan finds no people or records.",
+          ),
         resultCount: z
           .number()
           .nullable()
@@ -184,7 +310,7 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
             `How many results the user told you they want (any number from 1 to ${MAX_RESULTS}, such as 15). It must be a number the user actually typed; if they have not said, do not call this tool, ask them first. Null only when the plan finds no people or records.`,
           ),
       }),
-      async execute({ goal, steps, resultCount }) {
+      async execute({ goal, steps, criteria, resultCount }) {
         // Step text is checked too, because `tool` is optional and a plan that
         // omitted it would otherwise skip the count.
         const findsRecords = steps.some(
@@ -202,7 +328,15 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
           }
         }
 
-        const plan = await createPlan(userId, conversationId, goal, steps);
+        if (count !== null && !criteria) return askForCriteria;
+
+        const plan = await createPlan(
+          userId,
+          conversationId,
+          goal,
+          steps,
+          criteria ? normalizeCriteria(criteria) : null,
+        );
         // Returned with the plan (not stored) so the card shows what is approved.
         return { ...plan, resultCount: count };
       },
@@ -286,6 +420,8 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
         limit: resultCountSchema,
       }),
       async execute({ lookingFor, queries, limit }) {
+        const gate = await searchGate();
+        if (gate.blocked) return gate;
         try {
           return await findLeads({
             userId,
@@ -293,6 +429,7 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
             queries,
             limit: resultCount(limit),
             entitySchema,
+            criteria: gate.criteria,
           });
         } catch (error) {
           return {
@@ -341,13 +478,18 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
 
     saveEntities: tool({
       description:
-        "Persist people or organisations and show them to the user as a table. Deduplicates against everything found before, and flags anyone already contacted. Call this after extractEntities.",
+        "Persist people or organisations and show them to the user as a table. Records that contradict the plan's criteria are removed, and duplicates of earlier finds merged. Requires an approved plan. Call this after extractEntities.",
       inputSchema: z.object({
         entities: z.array(entitySchema.extend({ sourceUrl: z.string().nullable().optional() })),
       }),
       async execute({ entities }) {
-        const saved = await saveEntities(userId, entities as EntityInput[]);
-        return { entities: saved, count: saved.length };
+        const gate = await searchGate();
+        if (gate.blocked) return gate;
+        const result = await screenAndSave(
+          gate.criteria,
+          (entities as EntityInput[]).map((entity) => ({ entity })),
+        );
+        return { ...result, count: result.entities.length };
       },
     }),
 
@@ -619,11 +761,21 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
         limit: resultCountSchema,
       }),
       async execute(input) {
+        const gate = await searchGate();
+        if (gate.blocked) return gate;
+        const { criteria } = gate;
+
         const limit = resultCount(input.limit);
         const people = input.kind === "people";
+        const schools = people ? (criteria?.schools ?? []) : [];
+        const found = new Map<string, EntitySummary>();
+        let removed = 0;
+        let searches = 0;
+        let searchesLeft = 0;
+
         try {
           const credits = await rocketReachCredits();
-          const searchesLeft = people
+          searchesLeft = people
             ? credits.personSearches
             : credits.companySearches;
           if (searchesLeft < 1) {
@@ -634,38 +786,60 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
             };
           }
 
-          const found = people
-            ? await rocketReachSearchPeople({
-                titles: input.titles,
-                employers: input.employers,
-                locations: input.locations,
-                keywords: input.keywords,
-                limit,
-              })
-            : await rocketReachSearchCompanies({
-                names: input.names,
-                industries: input.industries,
-                locations: input.locations,
-                keywords: input.keywords,
-                limit,
-              });
+          for (let page = 0; page < MAX_SEARCH_PAGES; page++) {
+            const start = page * PAGE_SIZE + 1;
+            const batch = people
+              ? await rocketReachSearchPeople({
+                  titles: input.titles,
+                  employers: input.employers,
+                  locations: input.locations,
+                  keywords: input.keywords,
+                  schools,
+                  degrees: criteria?.degrees,
+                  majors: criteria?.majors,
+                  start,
+                })
+              : await rocketReachSearchCompanies({
+                  names: input.names,
+                  industries: input.industries,
+                  locations: input.locations,
+                  keywords: input.keywords,
+                  start,
+                });
+            searches++;
 
-          const saved = await saveEntities(userId, found);
-          return {
-            entities: saved,
-            count: saved.length,
-            stillNeeded: Math.max(0, limit - saved.length),
-            searchesRemaining: Number.isFinite(searchesLeft)
-              ? searchesLeft - 1
-              : null,
-          };
+            const result = await screenAndSave(criteria, batch.records, {
+              schoolFilteredAtSource: schools.length > 0,
+              limit: limit - found.size,
+            });
+            removed += result.removed;
+            for (const entity of result.entities) found.set(entity.id, entity);
+
+            if (found.size >= limit || !batch.hasMore || searches >= searchesLeft) {
+              break;
+            }
+          }
         } catch (error) {
-          return {
-            error:
-              error instanceof Error ? error.message : "RocketReach search failed.",
-            fallback: "findLeads",
-          };
+          // Pages already screened and saved are still worth showing.
+          if (found.size === 0) {
+            return {
+              error:
+                error instanceof Error ? error.message : "RocketReach search failed.",
+              fallback: "findLeads",
+            };
+          }
+          console.error("[searchRocketReach] later page failed", error);
         }
+
+        return {
+          entities: [...found.values()],
+          count: found.size,
+          removed,
+          stillNeeded: Math.max(0, limit - found.size),
+          searchesRemaining: Number.isFinite(searchesLeft)
+            ? searchesLeft - searches
+            : null,
+        };
       },
     });
 
@@ -717,7 +891,10 @@ export function buildTools(conversationId: string, userId: string): ToolSet {
           });
         }
 
-        return { entities: enriched, lookupsAttempted: spent };
+        return {
+          entities: await rescreen(enriched),
+          lookupsAttempted: spent,
+        };
       },
     });
   }

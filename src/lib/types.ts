@@ -29,12 +29,43 @@ export type PlanStatus =
   | "cancelled"
   | "blocked";
 
+/**
+ * The filters a search must honour, approved with the plan and enforced on the
+ * server. Religion is deliberately absent.
+ */
+export type SearchCriteria = {
+  recordType: "person" | "organisation" | "any";
+  gender: "male" | "female" | null;
+  /** Acceptable institutions; attending any one of them is enough. */
+  schools: string[];
+  /** The education requirement in the user's words. */
+  educationRule: string | null;
+  degrees: string[];
+  majors: string[];
+  gradYearFrom: number | null;
+  gradYearTo: number | null;
+  /** Current country of residence, ISO 3166-1 alpha-2 codes. */
+  countries: string[];
+  titles: string[];
+  employers: string[];
+  other: string[];
+};
+
+/** How one record compares with the search criteria. */
+export type Screening = {
+  status: "verified" | "flagged" | "rejected";
+  /** What is unconfirmed, inferred or contradicted. */
+  notes: string[];
+};
+
 export type PlanSummary = {
   id: string;
   goal: string;
   steps: PlanStep[];
   status: PlanStatus;
   createdAt: string;
+  /** Null on plans that find no records. */
+  criteria?: SearchCriteria | null;
   /** How many results the user chose. Present only on the proposePlan result. */
   resultCount?: number | null;
 };
@@ -109,6 +140,8 @@ export type EntitySummary = {
   sourceUrl: string | null;
   /** Set when this person has been contacted before on any channel. */
   contacted?: boolean;
+  /** Set on search results only; depends on that search, so it is not stored. */
+  screening?: Screening;
 };
 
 /** What the result table shows for a person after a RocketReach lookup. */
@@ -119,6 +152,13 @@ export type ContactView = {
   employer: string | null;
   location: string | null;
   linkedinUrl: string | null;
+  education: {
+    school: string | null;
+    degree: string | null;
+    major: string | null;
+    start: number | null;
+    end: number | null;
+  }[];
 };
 
 export type OutreachDraft = {

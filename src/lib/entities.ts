@@ -223,3 +223,18 @@ export async function createEntityList(
 
   return list.id;
 }
+
+/** Stored RocketReach lookup responses, for re-screening without a new lookup. */
+export async function getContactDetails(
+  userId: string,
+  ids: string[],
+): Promise<Map<string, Record<string, unknown>>> {
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .select({ id: entities.id, details: entities.contactDetails })
+    .from(entities)
+    .where(and(eq(entities.userId, userId), inArray(entities.id, ids)));
+  return new Map(
+    rows.flatMap((row) => (row.details ? [[row.id, row.details]] : [])),
+  );
+}

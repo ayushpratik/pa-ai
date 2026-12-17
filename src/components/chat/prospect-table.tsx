@@ -20,7 +20,12 @@ import {
 } from "@/components/chat/conversation-entities";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { downloadEntities, type ExportFormat } from "@/lib/export";
+import {
+  downloadEntities,
+  exportable,
+  screeningText,
+  type ExportFormat,
+} from "@/lib/export";
 import type { ContactView, EntitySummary } from "@/lib/types";
 
 const PHONE_KEYS = ["phone", "mobile", "whatsapp", "phoneNumber", "phone_number", "contactNumber"];
@@ -100,7 +105,7 @@ function humanize(key: string): string {
  */
 function ExportChips({ fallback }: { fallback: EntitySummary[] }) {
   const all = useConversationEntities();
-  const entities = all && all.length > 0 ? all : fallback;
+  const entities = exportable(all && all.length > 0 ? all : fallback);
   const [pending, setPending] = useState<ExportFormat | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -236,6 +241,13 @@ function ContactPanel({ row }: { row: RowContact }) {
           {contact.title && <li>{contact.title}</li>}
           {contact.employer && <li>{contact.employer}</li>}
           {contact.location && <li>{contact.location}</li>}
+          {contact.education.map((e, i) => (
+            <li key={i} className="text-muted-foreground">
+              {[e.degree, e.major, e.school, [e.start, e.end].filter(Boolean).join("–")]
+                .filter(Boolean)
+                .join(", ")}
+            </li>
+          ))}
         </ul>
       </div>
       <p className="text-muted-foreground sm:col-span-3">
@@ -254,10 +266,21 @@ function ContactPanel({ row }: { row: RowContact }) {
 // downloads everything.
 const PAGE_SIZE = 10;
 
-export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
+export function ProspectTable({
+  entities,
+  removed = 0,
+}: {
+  entities: EntitySummary[];
+  /** Results dropped because they contradicted the search criteria. */
+  removed?: number;
+}) {
   const [page, setPage] = useState(0);
   const [contacts, setContacts] = useState<Record<string, RowContact>>({});
   const patchEntity = useEntityPatcher();
+  // A later lookup can confirm or rule out a record shown here.
+  const latest = new Map(
+    (useConversationEntities() ?? []).map((e) => [e.id, e.screening]),
+  );
 
   function setRow(id: string, next: RowContact) {
     setContacts((current) => ({ ...current, [id]: next }));
@@ -318,12 +341,16 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
 
   if (entities.length === 0) {
     return (
-      <p className="text-muted-foreground text-sm">Nothing matched.</p>
+      <p className="text-muted-foreground text-sm">
+        Nothing matched.
+        {removed > 0 && ` ${removed} removed for not matching your criteria.`}
+      </p>
     );
   }
 
   // Derived from the full set, not the current page, so columns stay put while paging.
   const columns = deriveColumns(entities);
+  const screened = entities.some((e) => e.screening);
 
   const pageCount = Math.ceil(entities.length / PAGE_SIZE);
   // Clamped in case the result set shrinks under a page the user was on.
@@ -336,6 +363,11 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
       <div className="flex items-center justify-between gap-2 border-b px-4 py-2.5">
         <p className="font-medium">
           {entities.length} {entities.length === 1 ? "record" : "records"}
+          {removed > 0 && (
+            <span className="text-muted-foreground ml-2 text-xs font-normal">
+              {removed} removed for not matching
+            </span>
+          )}
         </p>
         <ExportChips fallback={entities} />
       </div>
@@ -351,6 +383,9 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
                   {humanize(column)}
                 </th>
               ))}
+              {screened && (
+                <th className="px-4 py-2 font-medium">Verification</th>
+              )}
               <th className="px-4 py-2 font-medium">LinkedIn</th>
               <th className="px-4 py-2 font-medium">Contact Info</th>
             </tr>
@@ -361,6 +396,7 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
               const phone = row?.phone ?? findPhone(entity);
               const email = row?.email ?? findEmail(entity);
               const viewable = canView(entity);
+              const screening = latest.get(entity.id) ?? entity.screening;
               return (
               <Fragment key={entity.id}>
               <tr className="border-t align-top">
@@ -394,6 +430,17 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
                     {formatValue(entity.attributes?.[column]) || "—"}
                   </td>
                 ))}
+                {screened && (
+                  <td
+                    className={`max-w-[16rem] px-4 py-2.5 text-xs ${
+                      screening?.status === "rejected"
+                        ? "text-destructive"
+                        : "text-muted-foreground"
+                    }`}
+                  >
+                    {screeningText({ ...entity, screening }) || "—"}
+                  </td>
+                )}
                 <td className="px-4 py-2.5">
                   {entity.linkedinUrl ? (
                     <a
@@ -469,7 +516,7 @@ export function ProspectTable({ entities }: { entities: EntitySummary[] }) {
               </tr>
               {row?.open && row.contact && (
                 <tr>
-                  <td colSpan={4 + columns.length} className="px-4 pb-3">
+                  <td colSpan={4 + columns.length + (screened ? 1 : 0)} className="px-4 pb-3">
                     <ContactPanel row={row} />
                   </td>
                 </tr>

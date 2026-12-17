@@ -12,7 +12,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import type { UIDataTypes, UIMessagePart, UITools } from "ai";
-import type { PlanStep } from "@/lib/types";
+import type { PlanStep, SearchCriteria } from "@/lib/types";
 
 /**
  * An account. `passwordHash` is null for accounts created through Google, which
@@ -319,6 +319,7 @@ export const plans = pgTable(
       .references(() => conversations.id, { onDelete: "cascade" }),
     goal: text("goal").notNull(),
     steps: jsonb("steps").$type<PlanStep[]>().notNull(),
+    criteria: jsonb("criteria").$type<SearchCriteria>(),
     status: text("status", { enum: PLAN_STATUSES }).notNull().default("proposed"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()

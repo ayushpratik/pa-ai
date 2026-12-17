@@ -17,6 +17,19 @@ const ENTITY_TOOLS = new Set([
   "tool-enrichContact",
 ]);
 
+export function screeningText(entity: EntitySummary): string {
+  const screening = entity.screening;
+  if (!screening) return "";
+  if (screening.status === "verified") return "Confirmed";
+  const label = screening.status === "rejected" ? "Does not match" : "Unverified";
+  return `${label}: ${screening.notes.join(", ")}`;
+}
+
+/** Records that a later check ruled out are not part of the results. */
+export function exportable(entities: EntitySummary[]): EntitySummary[] {
+  return entities.filter((e) => e.screening?.status !== "rejected");
+}
+
 /**
  * Every record found in the conversation, deduplicated by id. Later results are
  * merged over earlier ones, so an enrichment pass fills in the email that the
@@ -104,6 +117,7 @@ export function toTable(entities: EntitySummary[]): {
     .sort((a, b) => b[1] - a[1])
     .map(([key]) => key);
 
+  const screened = entities.some((entity) => entity.screening);
   const header = [
     "Name",
     "Type",
@@ -111,6 +125,7 @@ export function toTable(entities: EntitySummary[]): {
     "Email",
     "LinkedIn",
     ...attributeKeys.map(humanize),
+    ...(screened ? ["Verification"] : []),
     "Source",
     "Contacted",
   ];
@@ -123,6 +138,7 @@ export function toTable(entities: EntitySummary[]): {
       entity.email,
       entity.linkedinUrl,
       ...attributeKeys.map((key) => entity.attributes?.[key]),
+      ...(screened ? [screeningText(entity)] : []),
       entity.sourceUrl,
       entity.contacted ? "Yes" : "No",
     ].map(cellValue),

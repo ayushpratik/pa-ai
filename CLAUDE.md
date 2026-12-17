@@ -29,6 +29,7 @@ migration.
 - **Apollo (disabled for now)** — the `searchApollo` and `enrichContact` tool block and its import in `lib/tools/index.ts` are commented out; `lib/tools/apollo.ts` is kept but unused. The prompt therefore says Apollo is not connected and the assistant uses web research only. Uncomment the block and import to restore.
 - **RocketReach (done)** — `lib/tools/rocketreach.ts`, registered in `lib/tools/index.ts` only when the key exists. Two tools: `searchRocketReach` (people via `POST /person/search`, organisations via `POST /searchCompany`; free apart from a monthly allowance) and `enrichContact` (email reveal via `GET /person/lookup`, polling `/person/checkStatus`; spends lookup credits, behind `requireApproval()`). See "RocketReach" below.
 - **findLeads (done)** — `lib/tools/find-leads.ts`: one server-side tool that loops search (pages 1-3 of several queries), page fetch, extraction and save until the requested count is reached or a 200s budget ends. Added because the model, left to loop `searchWeb`/`fetchPage`/`extractEntities` itself, stopped after one record. Chat `MAX_STEPS` is 48; `searchWeb` takes a `page`, retries plain keywords on Serper's free-plan 400, and failed searches are hidden in the UI.
+- **Criteria screening (done)** — search filters are stored on the plan and enforced on the server; results that contradict them are never saved or shown. See "Criteria screening" below.
 - **Step 3 (done)** — accounts: email/password and Google sign-in, database-backed
   sessions, and a profile gate a new account must pass before it can use the assistant.
 
@@ -37,7 +38,7 @@ enriching contacts, drafting/sending outreach, managing found leads, and related
 profile/preferences; everything else gets the fixed `OFF_TOPIC_REPLY`. Enforced twice:
 the `## Scope` section of the base prompt, and `isInScope()` in `lib/scope.ts`, a
 `generateObject` classifier run in `api/chat/route.ts` before the main model (the refusal is
-persisted and streamed without tools or memory extraction). The main model can also refuse on its own: a reply that shows a "Reasoning" block with the fixed sentence came from the base prompt's `## Scope` section, not the classifier (the classifier path never emits reasoning). That section now names candidates/professionals and criteria-style briefs as in scope, and says an unsupported filter (religion) is dropped with a note rather than refusing the whole request. The classifier sees the last 5
+persisted and streamed without tools or memory extraction). The main model can also refuse on its own: a reply that shows a "Reasoning" block with the fixed sentence came from the base prompt's `## Scope` section, not the classifier (the classifier path never emits reasoning). That section now names candidates/professionals and criteria-style briefs as in scope, and says an unsupported filter (religion) is dropped with a note rather than refusing the whole request (see also "Criteria screening"). The classifier sees the last 5
 messages so short answers ("30", "Approved...") pass, **fails closed** on error (the message is
 refused), and costs one small model call per user message. The classifier prompt explicitly lists long criteria-style briefs (education, years, employer, location, named sources) as in scope, after a detailed candidate search was refused; a ruling of out-of-scope is logged (`console.warn`) so a refusal can be told apart from a classifier error (logged as an error, fail closed). The schema and lead
 type stay generic (prospects, investors, suppliers); the domain lives in the profile and
@@ -345,6 +346,31 @@ costs money or contacts a person, and return errors as values rather than throwi
 it conditionally when it depends on an optional key, so the model is never told about a
 capability that would fail on every call. If the output deserves a rich card rather than a
 one-line summary, add a branch in `components/chat/tool-part.tsx`.
+
+### Criteria screening
+
+Added because a search for male candidates returned women and companies: RocketReach results
+were saved unfiltered, and the criteria existed only as chat text.
+
+- **Criteria live on the plan.** `proposePlan` takes `criteria` (`SearchCriteria` in `lib/types.ts`;
+  column `plans.criteria`, migration `0005`), shown on the plan card. `searchRocketReach`,
+  `findLeads` and `saveEntities` read it from the database, so the model cannot leave a filter out.
+  They therefore require an approved plan (`searchGate()` in `lib/tools/index.ts`).
+- **The model reports facts, code decides.** `lib/screening.ts` asks the model, 20 records per call,
+  for gender, country, graduation year and whether education, title and employer match.
+  `decide()` in `lib/screening-rules.ts` turns that into `verified`, `flagged` or `rejected`. Any
+  contradiction rejects; anything unconfirmed or inferred flags. A failed call flags, never verifies.
+- **RocketReach filters what it can.** `school`, `degree`, `major` go into the person search (checked
+  live: several schools mean any of them). Pages are read 100 at a time, up to 3 per call, and
+  screened before trimming to the requested count. It has no gender or graduation-year filter.
+- **Religion is never a filter**, by decision. It is not guessed from names, and
+  `normalizeCriteria` strips religion terms from the criteria.
+- **Gender** follows what the user asked. Inferred from a clear first name it is flagged, so most
+  RocketReach results read "gender inferred".
+- **`screening` is not stored on the entity**, only in tool output, because it depends on the search.
+  `enrichContact` screens again from the stored lookup (no extra credit); a record it rejects shows
+  "Does not match" and drops out of the export. The View button does not re-screen.
+- Tests: `npx tsx --test tests/screening-rules.test.ts`.
 
 ### Exporting results
 

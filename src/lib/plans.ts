@@ -1,14 +1,20 @@
 import "server-only";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "@/db";
 import { plans } from "@/db/schema";
-import type { PlanStatus, PlanStep, PlanSummary } from "@/lib/types";
+import type {
+  PlanStatus,
+  PlanStep,
+  PlanSummary,
+  SearchCriteria,
+} from "@/lib/types";
 
 function toSummary(row: typeof plans.$inferSelect): PlanSummary {
   return {
     id: row.id,
     goal: row.goal,
     steps: row.steps,
+    criteria: row.criteria,
     status: row.status,
     createdAt: row.createdAt.toISOString(),
   };
@@ -19,10 +25,11 @@ export async function createPlan(
   conversationId: string,
   goal: string,
   steps: PlanStep[],
+  criteria: SearchCriteria | null = null,
 ): Promise<PlanSummary> {
   const [row] = await db
     .insert(plans)
-    .values({ userId, conversationId, goal, steps })
+    .values({ userId, conversationId, goal, steps, criteria })
     .returning();
   return toSummary(row);
 }
@@ -143,4 +150,28 @@ export async function findActiveApprovedPlan(
   if (!row) return null;
   const active: PlanStatus[] = ["approved", "running"];
   return active.includes(row.status) ? toSummary(row) : null;
+}
+
+/**
+ * The criteria of the most recent search in this conversation. A later plan
+ * that only enriches or drafts carries none, so this looks past it.
+ */
+export async function latestCriteria(
+  userId: string,
+  conversationId: string,
+): Promise<SearchCriteria | null> {
+  const [row] = await db
+    .select({ criteria: plans.criteria })
+    .from(plans)
+    .where(
+      and(
+        eq(plans.conversationId, conversationId),
+        eq(plans.userId, userId),
+        isNotNull(plans.criteria),
+        inArray(plans.status, ["approved", "running", "done"]),
+      ),
+    )
+    .orderBy(desc(plans.createdAt))
+    .limit(1);
+  return row?.criteria ?? null;
 }

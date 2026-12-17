@@ -6,7 +6,8 @@ import {
   saveEntities,
   type EntityInput,
 } from "@/lib/entities";
-import type { EntitySummary } from "@/lib/types";
+import { screenRecords } from "@/lib/screening";
+import type { EntitySummary, Screening, SearchCriteria } from "@/lib/types";
 import { fetchPageText, webSearch, type SearchHit } from "@/lib/tools/search";
 
 // The chat route's maxDuration is 300s; leave room for the model's own steps.
@@ -20,8 +21,20 @@ type Options = {
   lookingFor: string;
   queries: string[];
   limit: number;
-  entitySchema: z.ZodTypeAny;
+  entitySchema: z.ZodObject;
+  criteria: SearchCriteria | null;
 };
+
+type Extracted = EntityInput & { evidence?: string };
+
+/** Identifiers that recognise the same record on a later page. */
+function keysOf(e: EntityInput): string[] {
+  const name = e.name.trim().toLowerCase();
+  return [
+    e.linkedinUrl?.trim().toLowerCase(),
+    `${name}|${e.organization?.trim().toLowerCase() ?? ""}`,
+  ].filter((key): key is string => !!key);
+}
 
 /**
  * Finds records until `limit` distinct ones are saved or the budget runs out.
@@ -34,9 +47,26 @@ export async function findLeads({
   queries,
   limit,
   entitySchema,
+  criteria,
 }: Options) {
   const deadline = Date.now() + TIME_BUDGET_MS;
   const found = new Map<string, EntitySummary>();
+  // Once rejected, a record stays out: a later page with less detail about the
+  // same person must not bring them back.
+  const rejected = new Set<string>();
+  let removed = 0;
+  const schema = z.object({
+    entities: z.array(
+      entitySchema.extend({
+        evidence: z
+          .string()
+          .optional()
+          .describe(
+            "The source sentences about this record, copied verbatim, including education, years, location and pronouns.",
+          ),
+      }),
+    ),
+  });
   const seenUrls = new Set<string>();
   let searches = 0;
   let pagesRead = 0;
@@ -49,17 +79,54 @@ export async function findLeads({
     try {
       const { object } = await generateObject({
         model: chatModel(),
-        schema: z.object({ entities: z.array(entitySchema) }),
+        schema,
         system:
-          "Extract only what the text actually supports. Never invent an email address, a phone number, or a figure. Omit a field rather than guessing it. Only include records that plausibly match what is being looked for.",
+          "Extract only what the text actually supports. Never invent an email address, a phone number, or a figure. Omit a field rather than guessing it. Only include records that plausibly match what is being looked for. Never include or exclude anyone by religion.",
         prompt: `Extract every matching record (up to ${limit}).\n\nLooking for: ${lookingFor}\n\nText:\n${text.slice(0, 12_000)}`,
       });
-      const entities = (object.entities as EntityInput[])
+      const extracted = (object.entities as unknown as Extracted[])
         .filter((e) => e && typeof e.name === "string" && e.name.trim())
-        .map((e) => ({ ...e, sourceUrl }));
-      if (entities.length === 0) return;
-      const saved = await saveEntities(userId, entities as EntityInput[]);
-      for (const entity of saved) found.set(entity.id, entity);
+        .filter((e) => !keysOf(e).some((key) => rejected.has(key)));
+      if (extracted.length === 0) return;
+
+      const verdicts = criteria
+        ? await screenRecords(
+            criteria,
+            extracted.map((e) => ({ type: e.type, evidence: JSON.stringify(e) })),
+          )
+        : null;
+
+      const kept: EntityInput[] = [];
+      const keptVerdicts: (Screening | undefined)[] = [];
+      extracted.forEach((record, i) => {
+        // Evidence is for screening only; it is not stored.
+        const entity: Extracted = { ...record };
+        delete entity.evidence;
+        const verdict = verdicts?.[i];
+        if (verdict?.status === "rejected") {
+          removed++;
+          const keys = keysOf(entity);
+          keys.forEach((key) => rejected.add(key));
+          for (const [id, saved] of found) {
+            if (keysOf(saved).some((key) => keys.includes(key))) found.delete(id);
+          }
+          return;
+        }
+        kept.push({ ...entity, sourceUrl });
+        keptVerdicts.push(verdict);
+      });
+
+      const saved = await saveEntities(userId, kept);
+      saved.forEach((entity, i) => {
+        const previous = found.get(entity.id)?.screening;
+        const next = keptVerdicts[i];
+        // A thinner later source never downgrades what was already confirmed.
+        const screening =
+          previous && (!next || previous.notes.length <= next.notes.length)
+            ? previous
+            : next;
+        found.set(entity.id, { ...entity, screening });
+      });
     } catch (error) {
       console.error("[findLeads] extraction failed", error);
     }
@@ -113,6 +180,7 @@ export async function findLeads({
     requested: limit,
     searches,
     pagesRead,
+    removed,
     exhausted: entities.length < limit,
   };
 }

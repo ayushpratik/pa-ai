@@ -9,6 +9,9 @@ const BASE_URL = "https://api.rocketreach.co/api/v2";
 const LOOKUP_POLL_INTERVAL_MS = 2_000;
 const LOOKUP_MAX_WAIT_MS = 24_000;
 
+// Always a full page: screening removes some, and each request costs a search.
+export const PAGE_SIZE = 100;
+
 export class RocketReachError extends Error {
   constructor(
     message: string,
@@ -27,6 +30,14 @@ type RocketReachProfile = {
   city?: string | null;
   region?: string | null;
   country?: string | null;
+  country_code?: string | null;
+  education?: {
+    school?: string | null;
+    degree?: string | null;
+    major?: string | null;
+    start?: number | null;
+    end?: number | null;
+  }[];
   current_title?: string | null;
   current_employer?: string | null;
   current_employer_domain?: string | null;
@@ -203,19 +214,34 @@ function cleanList(values: string[] | undefined): string[] | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+export type RocketReachPage = {
+  /** Records with the country RocketReach reports, used for screening. */
+  records: { entity: EntityInput; countryCode: string | null }[];
+  /** True when a further page may hold more. */
+  hasMore: boolean;
+};
+
 /** One request, one page: the free plan allows only a few searches a month. */
 export async function rocketReachSearchPeople(params: {
   titles?: string[];
   employers?: string[];
   locations?: string[];
   keywords?: string[];
-  limit: number;
-}): Promise<EntityInput[]> {
+  schools?: string[];
+  degrees?: string[];
+  majors?: string[];
+  /** 1-based index of the first result. */
+  start?: number;
+}): Promise<RocketReachPage> {
   const query: Record<string, string[]> = {};
   const set = (key: string, values: string[] | undefined) => {
     const cleaned = cleanList(values);
     if (cleaned) query[key] = cleaned;
   };
+  // Several schools mean "any of them" (checked against the live API).
+  set("school", params.schools);
+  set("degree", params.degrees);
+  set("major", params.majors);
   set("current_title", params.titles);
   set("current_employer", params.employers);
   set("location", params.locations);
@@ -228,13 +254,19 @@ export async function rocketReachSearchPeople(params: {
   const data = await rocketReachRequest<{ profiles?: RocketReachProfile[] }>(
     "POST",
     "/person/search",
-    { body: { query, start: 1, page_size: Math.min(params.limit, 100) } },
+    { body: { query, start: params.start ?? 1, page_size: PAGE_SIZE } },
   );
 
-  return (data.profiles ?? [])
-    .filter((profile) => !profile.suppressed && profile.name?.trim())
-    .slice(0, params.limit)
-    .map(toPersonEntity);
+  const profiles = data.profiles ?? [];
+  return {
+    records: profiles
+      .filter((profile) => !profile.suppressed && profile.name?.trim())
+      .map((profile) => ({
+        entity: toPersonEntity(profile),
+        countryCode: profile.country_code ?? null,
+      })),
+    hasMore: profiles.length === PAGE_SIZE,
+  };
 }
 
 export async function rocketReachSearchCompanies(params: {
@@ -242,8 +274,8 @@ export async function rocketReachSearchCompanies(params: {
   industries?: string[];
   locations?: string[];
   keywords?: string[];
-  limit: number;
-}): Promise<EntityInput[]> {
+  start?: number;
+}): Promise<RocketReachPage> {
   const query: Record<string, string[]> = {};
   const set = (key: string, values: string[] | undefined) => {
     const cleaned = cleanList(values);
@@ -261,13 +293,19 @@ export async function rocketReachSearchCompanies(params: {
   const data = await rocketReachRequest<{ companies?: RocketReachCompany[] }>(
     "POST",
     "/searchCompany",
-    { body: { query, start: 1, page_size: Math.min(params.limit, 100) } },
+    { body: { query, start: params.start ?? 1, page_size: PAGE_SIZE } },
   );
 
-  return (data.companies ?? [])
-    .filter((company) => company.name?.trim())
-    .slice(0, params.limit)
-    .map(toCompanyEntity);
+  const companies = data.companies ?? [];
+  return {
+    records: companies
+      .filter((company) => company.name?.trim())
+      .map((company) => ({
+        entity: toCompanyEntity(company),
+        countryCode: company.country_code ?? null,
+      })),
+    hasMore: companies.length === PAGE_SIZE,
+  };
 }
 
 function pickEmail(profile: RocketReachProfile): string | null {
@@ -331,6 +369,13 @@ export function toContactView(raw: Record<string, unknown>): ContactView {
       profile.location ??
       ([profile.city, profile.country].filter(Boolean).join(", ") || null),
     linkedinUrl: profile.linkedin_url ?? null,
+    education: (profile.education ?? []).map((e) => ({
+      school: e.school ?? null,
+      degree: e.degree ?? null,
+      major: e.major ?? null,
+      start: e.start ?? null,
+      end: e.end ?? null,
+    })),
   };
 }
 

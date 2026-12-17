@@ -5,7 +5,7 @@ import { Check, CircleDollarSign, Loader2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { PlanStatus, PlanSummary } from "@/lib/types";
+import type { PlanStatus, PlanSummary, SearchCriteria } from "@/lib/types";
 
 const STATUS_LABEL: Record<PlanStatus, string> = {
   proposed: "Awaiting your approval",
@@ -15,6 +15,25 @@ const STATUS_LABEL: Record<PlanStatus, string> = {
   cancelled: "Cancelled",
   blocked: "Blocked",
 };
+
+/** The filters that results will be checked against, one line each. */
+function filterLines(c: SearchCriteria): string[] {
+  const { gradYearFrom: from, gradYearTo: to } = c;
+  const lines: [string, string | null][] = [
+    ["Results", c.recordType === "any" ? null : c.recordType === "person" ? "people only" : "organisations only"],
+    ["Gender", c.gender],
+    ["Education", c.educationRule],
+    ["Schools", c.schools.join(", ")],
+    ["Degrees", c.degrees.join(", ")],
+    ["Majors", c.majors.join(", ")],
+    ["Graduated", from || to ? `${from ?? "any"} to ${to ?? "any"}` : null],
+    ["Country", c.countries.join(", ")],
+    ["Job titles", c.titles.join(", ")],
+    ["Employers", c.employers.join(", ")],
+    ["Also", c.other.join("; ")],
+  ];
+  return lines.filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`);
+}
 
 export function PlanCard({
   plan,
@@ -103,6 +122,13 @@ export function PlanCard({
             <p className="text-muted-foreground mt-1 text-xs">
               Results: {plan.resultCount}
             </p>
+          )}
+          {plan.criteria && (
+            <ul className="text-muted-foreground mt-2 space-y-0.5 text-xs">
+              {filterLines(plan.criteria).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
           )}
         </div>
         <Badge variant={isOpen ? "default" : "secondary"} className="shrink-0">

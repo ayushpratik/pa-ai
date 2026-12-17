@@ -172,7 +172,9 @@ export function ToolPart({
         detail={
           output.reason === "result-count"
             ? "waiting for how many results you want"
-            : "waiting for an approved plan"
+            : output.reason === "criteria"
+              ? "adding the search filters to the plan"
+              : "waiting for an approved plan"
         }
         running={false}
         failed={false}
@@ -197,7 +199,12 @@ export function ToolPart({
     output &&
     Array.isArray(output.entities)
   ) {
-    return <ProspectTable entities={output.entities as EntitySummary[]} />;
+    return (
+      <ProspectTable
+        entities={output.entities as EntitySummary[]}
+        removed={typeof output.removed === "number" ? output.removed : 0}
+      />
+    );
   }
 
   if (name === "draftOutreach" && output && Array.isArray(output.drafts)) {
