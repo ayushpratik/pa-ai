@@ -555,6 +555,14 @@ is roughly $20-55/month, a heavy one $130-410. Pricing should meter Apollo revea
 bucket. Usage is not yet logged; recording `result.usage` from `streamText`/`generateObject`
 plus Serper calls and Apollo reveals per conversation would turn the estimate into measured data.
 
+### Provider price comparison
+
+`PRICE.md` compares the APIs and per-contact price of RocketReach, Apollo.io, ZoomInfo, Cognism,
+Lusha, Seamless.AI, UpLead, Hunter.io and SalesIntel (checked 2026-12-17). Each figure is marked
+official, derived or third-party; update the marks along with the prices. Only RocketReach is
+active. Apollo's docs now list people search as `/mixed_people/api_search`, while
+`lib/tools/apollo.ts` still calls `/mixed_people/search`; fix that before re-enabling it.
+
 ### Known follow-ups
 
 - **No email verification, no password reset, and no rate limiting on `/api/auth/signin`.**
